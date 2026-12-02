@@ -892,12 +892,12 @@
             id="allLabsScopeButton"
             onclick="selectSubscriptionScope('all')"
           >
-            All 4 Labs
+            All Labs
           </button>
         </div>
 
         <div class="trial-info-message">
-          You can access all 4 labs with our 1-day free trial plan.
+          You can access all labs with our 1-day free trial plan.
         </div>
 
         <div class="individual-lab-selector" id="individualLabSelector">
@@ -1351,7 +1351,7 @@
           .getElementById("individualLabSelector")
           .classList.toggle("visible", scope === "individual");
 
-        // Free trial is available only with the All 4 Labs option.
+        // Free trial is available only with the All Labs option.
         const trialButton = document.getElementById("freeTrialButton");
         trialButton.style.display = scope === "all" ? "flex" : "none";
 
@@ -1422,7 +1422,7 @@
             }
 
             if (selectedSubscriptionScope === "all") {
-              const individualTotal = individualPlanPrices[plan.days] * 4;
+              const individualTotal = individualPlanPrices[plan.days] * 5;
               const bundleSavings =
                 individualTotal - allLabsPlanPrices[plan.days];
               const bundleSavingsPercent = Math.round(
