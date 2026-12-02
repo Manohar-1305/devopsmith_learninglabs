@@ -1,59 +1,89 @@
-
 "use strict";
 
 const socket = io({ transports: ["polling"] });
 
 const CURRENT_LAB = "rhcsa";
-const HOST = "rhcsa-server";
+const HOSTS = ["rhcsa-server"];
+
+const startSound = new Audio("/static/sounds/start_sound.mp3");
+const stopSound = new Audio("/static/sounds/stop_sound.mp3");
 
 const DEFAULT_LAB_DURATION_SECONDS = 3600;
 const TERMINAL_POLL_INTERVAL_MS = 50;
 const INPUT_FLUSH_DELAY_MS = 5;
 const MAX_STORED_TERMINAL_OUTPUT = 300000;
 
-const CATEGORY_ORDER = ["beginner", "intermediate", "advanced"];
-
 const STORAGE_PREFIX = `vm-lab-${CURRENT_LAB}`;
 const TIMER_STORAGE_KEY = `${STORAGE_PREFIX}-expiry`;
-const TERMINAL_SESSION_STORAGE_KEY = `${STORAGE_PREFIX}-terminal-session`;
+const TERMINAL_SESSION_STORAGE_KEY = `${STORAGE_PREFIX}-terminal-sessions`;
 const TERMINAL_OUTPUT_STORAGE_KEY = `${STORAGE_PREFIX}-terminal-output`;
+
+const CATEGORY_ORDER = ["Beginner", "Intermediate", "Advanced"];
 
 const terminalElement = document.getElementById("terminal");
 const terminalState = document.getElementById("terminalState");
 const hostStatus = document.getElementById("hostStatus");
 
-const labEndpoint = (path) => `/api/${CURRENT_LAB}${path}`;
-
-let terminal = null;
-let fitAddon = null;
-let terminalSessionId = null;
-let terminalPollTimer = null;
-let terminalPolling = false;
-let terminalConnecting = false;
-let terminalInputQueue = "";
-let terminalInputTimer = null;
-
-let documents = [];
-let progressData = null;
-let selectedDocument = null;
-let selectedCategory = "beginner";
-let progressBusy = false;
-
+let activeContainer = HOSTS[0];
 let expiryTimestamp = null;
 let statusRefreshInProgress = false;
+let labCreatedLocally = false;
+let resizing = false;
 let labReadyForTerminal = false;
 let labBusyMessageActive = false;
-let busyBannerShown = false;
-let maximizedPanel = null;
+
+let loadedDocuments = [];
+let selectedDocument = null;
+let selectedCategory = "Beginner";
+let progressData = null;
+let progressBusy = false;
+let documentSelectionVersion = 0;
+
+const terminals = {};
+const fitAddons = {};
+const terminalSessions = {};
+const pollTimers = {};
+const inputQueues = {};
+const inputFlushTimers = {};
+const pollingInProgress = {};
+const connectingNow = {};
+const busyBannerShown = {};
+
+const labEndpoint = path => `/api/${CURRENT_LAB}${path}`;
 
 // -------------------------------------------------------------------------
 // Helpers
 // -------------------------------------------------------------------------
 
+function playSound(sound) {
+  sound.currentTime = 0;
+  sound.play().catch(() => {});
+}
+
+function readStorage(key, fallback = null) {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : JSON.parse(value);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (_) {}
+}
+
+function removeStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch (_) {}
+}
+
 async function api(url, options = {}) {
   const response = await fetch(url, {
     ...options,
-    credentials: "same-origin",
     headers: {
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...(options.headers || {})
@@ -91,183 +121,77 @@ function setLoading(button, loading, text = "Working...") {
   }
 }
 
-function setProgressMessage(message, type = "") {
-  const element = document.getElementById("progressMessage");
-  if (!element) return;
-
-  element.textContent = message;
-  element.className = `progress-message ${type}`.trim();
-}
-
-function readStorage(key, fallback = null) {
-  try {
-    const value = localStorage.getItem(key);
-    return value === null ? fallback : JSON.parse(value);
-  } catch (_) {
-    return fallback;
-  }
-}
-
-function writeStorage(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (_) {}
-}
-
-function removeStorage(key) {
-  try {
-    localStorage.removeItem(key);
-  } catch (_) {}
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, character => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  })[character]);
-}
-
-function normalizeCategory(category) {
-  const value = String(category || "general").trim().toLowerCase();
-
-  if (value.includes("beginner")) return "beginner";
-  if (value.includes("intermediate")) return "intermediate";
-  if (value.includes("advanced")) return "advanced";
-
-  return value;
-}
-
 // -------------------------------------------------------------------------
-// Timer
+// Terminal storage
 // -------------------------------------------------------------------------
 
-function saveTimerExpiry(timestamp) {
-  if (timestamp === null) {
-    removeStorage(TIMER_STORAGE_KEY);
-  } else {
-    writeStorage(TIMER_STORAGE_KEY, timestamp);
-  }
+function getSavedTerminalSessions() {
+  return readStorage(TERMINAL_SESSION_STORAGE_KEY, {});
 }
 
-function startCountdown(seconds) {
-  expiryTimestamp = Date.now() + Math.ceil(seconds) * 1000;
-  saveTimerExpiry(expiryTimestamp);
-  renderTimer();
+function saveTerminalSession(host, sessionId) {
+  const sessions = getSavedTerminalSessions();
+  sessions[host] = sessionId;
+  writeStorage(TERMINAL_SESSION_STORAGE_KEY, sessions);
 }
 
-function clearCountdown() {
-  expiryTimestamp = null;
-  saveTimerExpiry(null);
-  renderTimer();
+function removeSavedTerminalSession(host) {
+  const sessions = getSavedTerminalSessions();
+  delete sessions[host];
+  writeStorage(TERMINAL_SESSION_STORAGE_KEY, sessions);
 }
 
-function renderTimer() {
-  const timer = document.getElementById("clusterTimer");
-  if (!timer) return;
-
-  if (expiryTimestamp === null) {
-    timer.textContent = "--:--:--";
-    return;
-  }
-
-  const remaining = Math.max(
-    0,
-    Math.ceil((expiryTimestamp - Date.now()) / 1000)
-  );
-
-  const hours = String(Math.floor(remaining / 3600)).padStart(2, "0");
-  const minutes = String(Math.floor((remaining % 3600) / 60)).padStart(2, "0");
-  const seconds = String(remaining % 60).padStart(2, "0");
-
-  timer.textContent = `${hours}:${minutes}:${seconds}`;
-
-  if (remaining === 0) {
-    expiryTimestamp = null;
-    saveTimerExpiry(null);
-    refreshStatus();
-  }
+function getSavedTerminalOutput() {
+  return readStorage(TERMINAL_OUTPUT_STORAGE_KEY, {});
 }
 
-function updateTimerFromStatus(data) {
-  const remaining = Number(data.remaining_seconds);
+function saveTerminalOutput(host, output) {
+  const history = getSavedTerminalOutput();
 
-  if (
-    data.remaining_seconds !== null &&
-    data.remaining_seconds !== undefined &&
-    Number.isFinite(remaining) &&
-    remaining > 0
-  ) {
-    expiryTimestamp = Date.now() + remaining * 1000;
-    saveTimerExpiry(expiryTimestamp);
-    renderTimer();
-    return;
-  }
-
-  if (!data.has_containers && !data.creating) {
-    clearCountdown();
-  } else {
-    renderTimer();
-  }
-}
-
-// -------------------------------------------------------------------------
-// Terminal
-// -------------------------------------------------------------------------
-
-function getSavedTerminalSession() {
-  return readStorage(TERMINAL_SESSION_STORAGE_KEY, null);
-}
-
-function saveTerminalSession(sessionId) {
-  writeStorage(TERMINAL_SESSION_STORAGE_KEY, sessionId);
-}
-
-function removeSavedTerminalSession() {
-  removeStorage(TERMINAL_SESSION_STORAGE_KEY);
-}
-
-function saveTerminalOutput(output) {
-  let previous = readStorage(TERMINAL_OUTPUT_STORAGE_KEY, "") || "";
+  let previous = history[host] || "";
   previous += output;
 
   if (previous.length > MAX_STORED_TERMINAL_OUTPUT) {
     previous = previous.slice(-MAX_STORED_TERMINAL_OUTPUT);
   }
 
-  writeStorage(TERMINAL_OUTPUT_STORAGE_KEY, previous);
+  history[host] = previous;
+  writeStorage(TERMINAL_OUTPUT_STORAGE_KEY, history);
 }
 
-function restoreTerminalOutput() {
-  const output = readStorage(TERMINAL_OUTPUT_STORAGE_KEY, "");
+function restoreTerminalOutput(host) {
+  const history = getSavedTerminalOutput();
+  const output = history[host];
 
-  if (output && terminal) {
-    terminal.write(output);
+  if (output && terminals[host]) {
+    terminals[host].write(output);
   }
 }
 
-function clearTerminalOutput() {
-  removeStorage(TERMINAL_OUTPUT_STORAGE_KEY);
+function clearSavedTerminalOutput(host) {
+  const history = getSavedTerminalOutput();
+  delete history[host];
+  writeStorage(TERMINAL_OUTPUT_STORAGE_KEY, history);
 }
 
-function writeTerminal(output, persist = true) {
-  if (!output || !terminal) return;
+function writeTerminal(host, output, persist = true) {
+  if (!output || !terminals[host]) return;
 
-  terminal.write(output);
+  terminals[host].write(output);
 
   if (persist) {
-    saveTerminalOutput(output);
+    saveTerminalOutput(host, output);
   }
 }
 
-function initializeTerminal() {
-  if (terminal || !terminalElement || typeof Terminal === "undefined") {
-    return;
-  }
+// -------------------------------------------------------------------------
+// Terminal initialization
+// -------------------------------------------------------------------------
 
-  terminal = new Terminal({
+function createLocalTerminal(host) {
+  if (terminals[host]) return;
+
+  const terminal = new Terminal({
     cursorBlink: true,
     convertEol: true,
     scrollback: 5000,
@@ -281,10 +205,13 @@ function initializeTerminal() {
   });
 
   const FitAddonClass = window.FitAddon?.FitAddon;
+  let fit;
 
   if (typeof FitAddonClass === "function") {
-    fitAddon = new FitAddonClass();
-    terminal.loadAddon(fitAddon);
+    fit = new FitAddonClass();
+    terminal.loadAddon(fit);
+  } else {
+    fit = { fit: () => {} };
   }
 
   terminal.open(terminalElement);
@@ -307,9 +234,13 @@ function initializeTerminal() {
     }
 
     if (key === "v") {
-      navigator.clipboard?.readText().then(text => {
-        if (text) terminal.paste(text);
-      }).catch(() => {});
+      if (navigator.clipboard?.readText) {
+        navigator.clipboard.readText()
+          .then(text => {
+            if (text) terminal.paste(text);
+          })
+          .catch(() => {});
+      }
 
       return false;
     }
@@ -317,25 +248,30 @@ function initializeTerminal() {
     return true;
   });
 
+  terminals[host] = terminal;
+  fitAddons[host] = fit;
+  inputQueues[host] = "";
+  pollingInProgress[host] = false;
+
   terminal.onData(data => {
-    if (!terminalSessionId || !labReadyForTerminal) return;
+    if (!terminalSessions[host] || !labReadyForTerminal) return;
 
-    terminalInputQueue += data;
+    inputQueues[host] += data;
 
-    if (!terminalInputTimer) {
-      terminalInputTimer = setTimeout(() => {
-        terminalInputTimer = null;
-        flushTerminalInput();
+    if (!inputFlushTimers[host]) {
+      inputFlushTimers[host] = setTimeout(() => {
+        inputFlushTimers[host] = null;
+        flushTerminalInput(host);
       }, INPUT_FLUSH_DELAY_MS);
     }
   });
 
   terminal.onResize(size => {
-    if (!terminalSessionId) return;
+    const sessionId = terminalSessions[host];
+    if (!sessionId) return;
 
-    fetch(`/api/terminal/${terminalSessionId}/resize`, {
+    fetch(`/api/terminal/${sessionId}/resize`, {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         cols: size.cols,
@@ -347,239 +283,440 @@ function initializeTerminal() {
   terminal.write("\x1b[?25l");
 }
 
-async function flushTerminalInput() {
-  if (!terminalSessionId || !terminalInputQueue) return;
+async function flushTerminalInput(host) {
+  const sessionId = terminalSessions[host];
 
-  const sessionId = terminalSessionId;
-  const data = terminalInputQueue;
+  if (!sessionId || !inputQueues[host]) return;
 
-  terminalInputQueue = "";
+  const data = inputQueues[host];
+  inputQueues[host] = "";
 
   try {
-    await api(`/api/terminal/${sessionId}/write`, {
+    const response = await fetch(`/api/terminal/${sessionId}/write`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ data })
     });
+
+    if (!response.ok) throw new Error("Terminal input failed.");
   } catch (_) {
-    if (terminalSessionId === sessionId) {
-      terminalInputQueue = data + terminalInputQueue;
+    if (terminalSessions[host] === sessionId) {
+      inputQueues[host] = data + inputQueues[host];
     }
   }
 
-  if (terminalInputQueue && terminalSessionId === sessionId) {
-    terminalInputTimer = setTimeout(() => {
-      terminalInputTimer = null;
-      flushTerminalInput();
+  if (inputQueues[host] && terminalSessions[host]) {
+    inputFlushTimers[host] = setTimeout(() => {
+      inputFlushTimers[host] = null;
+      flushTerminalInput(host);
     }, INPUT_FLUSH_DELAY_MS);
   }
 }
 
-function resizeTerminal() {
-  if (!terminal || !fitAddon) return;
-
-  try {
-    fitAddon.fit();
-    terminal.refresh(0, terminal.rows - 1);
-  } catch (_) {}
-}
-
-function setTerminalState(text, className = "terminal-state") {
+function updateTerminalStateLabel() {
   if (!terminalState) return;
 
-  terminalState.textContent = text;
-  terminalState.className = className;
+  if (terminalSessions[activeContainer]) {
+    terminalState.textContent = "Connected";
+    terminalState.className = "terminal-state online";
+  } else if (labBusyMessageActive) {
+    terminalState.textContent = "Setting up...";
+    terminalState.className = "terminal-state";
+  }
 }
 
-function showBusyBanner(type) {
-  if (busyBannerShown === type) return;
+function showActiveTerminal() {
+  if (!terminalElement) return;
 
-  busyBannerShown = type;
+  terminalElement.replaceChildren();
+
+  createLocalTerminal(activeContainer);
+  terminals[activeContainer].open(terminalElement);
+
+  requestAnimationFrame(() => {
+    resizeActiveTerminal();
+
+    if (terminalSessions[activeContainer]) {
+      terminals[activeContainer].write("\x1b[?25h");
+      terminals[activeContainer].focus();
+    } else {
+      terminals[activeContainer].write("\x1b[?25l");
+      terminals[activeContainer].blur();
+    }
+  });
+
+  restoreTerminalOutput(activeContainer);
+
+  terminalState.textContent = terminalSessions[activeContainer]
+    ? "Connected"
+    : "Not connected";
+
+  terminalState.className = terminalSessions[activeContainer]
+    ? "terminal-state online"
+    : "terminal-state";
+
+  updateTerminalStateLabel();
+}
+
+function writeBusyBanner(kind) {
+  const text = kind === "creating"
+    ? "Creating RHCSA lab......"
+    : "Setting up RHCSA lab.\nPreparing the Rocky Linux environment.\nThis can take a few minutes.";
+
+  HOSTS.forEach(host => {
+    createLocalTerminal(host);
+
+    if (busyBannerShown[host] === kind) return;
+
+    busyBannerShown[host] = kind;
+
+    writeTerminal(
+      host,
+      `\r\n\x1b[33m[lab] ${text}\x1b[0m\r\n` +
+      "\x1b[33m[lab] The terminal will connect automatically when the lab is ready.\x1b[0m\r\n"
+    );
+  });
+
   labBusyMessageActive = true;
-
-  initializeTerminal();
-
-  if (type === "creating") {
-    writeTerminal(
-      "\r\n\x1b[33m[RHCSA] Creating Rocky Linux practice container...\x1b[0m\r\n" +
-      "\x1b[33m[RHCSA] The terminal will connect automatically when the lab is ready.\x1b[0m\r\n"
-    );
-  } else {
-    writeTerminal(
-      "\r\n\x1b[33m[RHCSA] Installing RHCSA practice packages in the background...\x1b[0m\r\n" +
-      "\x1b[33m[RHCSA] Please wait for setup to finish.\x1b[0m\r\n"
-    );
-  }
-
-  setTerminalState("Setting up...");
+  updateTerminalStateLabel();
 }
 
-function showReadyBanner() {
-  if (labBusyMessageActive) {
+function writeReadyBanner() {
+  HOSTS.forEach(host => {
+    if (!busyBannerShown[host]) return;
+
+    createLocalTerminal(host);
+
     writeTerminal(
-      "\r\n\x1b[32m[RHCSA] Setup complete. Connecting to RHCSA server...\x1b[0m\r\n"
+      host,
+      "\r\n\x1b[32m[lab] Setup complete. Connecting...\x1b[0m\r\n"
     );
-  }
+
+    delete busyBannerShown[host];
+  });
 
   labBusyMessageActive = false;
-  busyBannerShown = false;
 }
 
-async function connectTerminal() {
-  initializeTerminal();
+function connectAllHosts() {
+  HOSTS.forEach(connectTerminal);
+}
 
-  if (
-    !terminal ||
-    terminalSessionId ||
-    terminalConnecting ||
-    !labReadyForTerminal
-  ) {
+async function connectTerminal(host) {
+  createLocalTerminal(host);
+
+  if (terminalSessions[host] || connectingNow[host]) return;
+
+  if (!labReadyForTerminal) {
+    if (host === activeContainer) updateTerminalStateLabel();
     return;
   }
 
-  terminalConnecting = true;
+  connectingNow[host] = true;
 
   try {
-    const savedSessionId = getSavedTerminalSession();
+    const savedSessions = getSavedTerminalSessions();
+    const savedSessionId = savedSessions[host];
 
     if (savedSessionId) {
       try {
-        const response = await fetch(
-          `/api/terminal/${savedSessionId}/read`,
-          {
-            credentials: "same-origin",
-            cache: "no-store"
-          }
-        );
+        const response = await fetch(`/api/terminal/${savedSessionId}/read`, {
+          cache: "no-store"
+        });
 
         if (response.ok) {
           const data = await response.json();
 
           if (!data.closed) {
-            terminalSessionId = savedSessionId;
+            terminalSessions[host] = savedSessionId;
 
-            if (data.output) {
-              writeTerminal(data.output);
+            if (data.output) writeTerminal(host, data.output);
+
+            if (host === activeContainer) {
+              terminalState.textContent = "Connected";
+              terminalState.className = "terminal-state online";
             }
 
-            terminal.write("\x1b[?25h");
-            setTerminalState("Connected", "terminal-state online");
-
-            pollTerminal();
-            resizeTerminal();
-            terminal.focus();
+            terminals[host].write("\x1b[?25h");
+            pollTerminal(host);
+            resizeActiveTerminal();
             return;
           }
         }
       } catch (_) {}
 
-      removeSavedTerminalSession();
+      removeSavedTerminalSession(host);
     }
 
     const data = await api(labEndpoint("/terminal/open"), {
       method: "POST",
-      body: JSON.stringify({
-        container: HOST
-      })
+      body: JSON.stringify({ host })
     });
 
-    terminalSessionId = data.session_id;
-    saveTerminalSession(data.session_id);
+    terminalSessions[host] = data.session_id;
+    saveTerminalSession(host, data.session_id);
 
-    terminal.write("\x1b[?25h");
-    setTerminalState("Connected", "terminal-state online");
+    terminals[host].write("\x1b[?25h");
 
-    resizeTerminal();
-    terminal.focus();
-    pollTerminal();
+    if (host === activeContainer) {
+      terminalState.textContent = "Connected";
+      terminalState.className = "terminal-state online";
+      terminals[host].focus();
+    }
 
-  } catch (error) {
-    setTerminalState("Connection failed", "terminal-state error");
-    writeTerminal(`\r\n\x1b[31m${error.message}\x1b[0m\r\n`);
+    pollTerminal(host);
+    resizeActiveTerminal();
+  } catch (_) {
+    if (host === activeContainer) {
+      terminalState.textContent = "Connection failed";
+      terminalState.className = "terminal-state error";
+    }
   } finally {
-    terminalConnecting = false;
+    connectingNow[host] = false;
   }
 }
 
-async function pollTerminal() {
-  const sessionId = terminalSessionId;
+async function pollTerminal(host) {
+  const sessionId = terminalSessions[host];
 
-  if (!sessionId || terminalPolling) return;
+  if (!sessionId || !terminals[host] || pollingInProgress[host]) return;
 
-  terminalPolling = true;
+  pollingInProgress[host] = true;
 
   try {
-    const response = await fetch(
-      `/api/terminal/${sessionId}/read`,
-      {
-        credentials: "same-origin",
-        cache: "no-store"
-      }
-    );
+    const response = await fetch(`/api/terminal/${sessionId}/read`, {
+      cache: "no-store"
+    });
 
     const data = await response.json();
 
-    if (data.output) {
-      writeTerminal(data.output);
-    }
+    if (data.output) writeTerminal(host, data.output);
 
     if (data.closed || !response.ok) {
-      closeTerminal(false);
-      setTerminalState("Session closed");
+      clearTimeout(pollTimers[host]);
+      delete pollTimers[host];
+
+      delete terminalSessions[host];
+      removeSavedTerminalSession(host);
+
+      if (host === activeContainer) {
+        terminalState.textContent = "Session closed";
+        terminalState.className = "terminal-state";
+        terminals[host].write("\x1b[?25l");
+        terminals[host].blur();
+      }
+
       return;
     }
   } catch (_) {
   } finally {
-    terminalPolling = false;
+    pollingInProgress[host] = false;
   }
 
-  if (terminalSessionId === sessionId) {
-    terminalPollTimer = setTimeout(
-      pollTerminal,
+  if (terminalSessions[host] === sessionId) {
+    pollTimers[host] = setTimeout(
+      () => pollTerminal(host),
       TERMINAL_POLL_INTERVAL_MS
     );
   }
 }
 
-async function closeTerminal(sendRequest = true) {
-  const sessionId = terminalSessionId;
+async function closeTerminalSession(host) {
+  const sessionId = terminalSessions[host];
 
-  terminalSessionId = null;
-  terminalConnecting = false;
-  terminalPolling = false;
-  terminalInputQueue = "";
+  clearTimeout(pollTimers[host]);
+  clearTimeout(inputFlushTimers[host]);
 
-  clearTimeout(terminalPollTimer);
-  clearTimeout(terminalInputTimer);
+  delete pollTimers[host];
+  delete inputFlushTimers[host];
 
-  terminalPollTimer = null;
-  terminalInputTimer = null;
+  inputQueues[host] = "";
 
-  if (sessionId && sendRequest) {
+  if (sessionId) {
     try {
-      await fetch(`/api/terminal/${sessionId}`, {
-        method: "DELETE",
-        credentials: "same-origin"
-      });
+      await fetch(`/api/terminal/${sessionId}`, { method: "DELETE" });
     } catch (_) {}
   }
 
-  removeSavedTerminalSession();
+  delete terminalSessions[host];
+  removeSavedTerminalSession(host);
 
-  if (terminal) {
-    terminal.write("\x1b[?25l");
-    terminal.blur();
+  if (terminals[host]) {
+    terminals[host].reset();
+    terminals[host].write("\x1b[?25l");
+    terminals[host].blur();
   }
-
-  setTerminalState("Not connected");
 }
 
-function clearTerminal() {
-  closeTerminal();
-  clearTerminalOutput();
+function clearTerminalDisplay(host) {
+  clearTimeout(pollTimers[host]);
+  clearTimeout(inputFlushTimers[host]);
 
-  if (terminal) {
-    terminal.reset();
-    terminal.write("\x1b[?25l");
+  delete pollTimers[host];
+  delete inputFlushTimers[host];
+
+  inputQueues[host] = "";
+  delete terminalSessions[host];
+
+  removeSavedTerminalSession(host);
+  clearSavedTerminalOutput(host);
+
+  if (terminals[host]) {
+    terminals[host].reset();
+    terminals[host].write("\x1b[?25l");
+    terminals[host].blur();
+  }
+}
+
+function clearAllTerminalDisplays() {
+  HOSTS.forEach(host => {
+    clearTerminalDisplay(host);
+    delete busyBannerShown[host];
+  });
+
+  labReadyForTerminal = false;
+  labBusyMessageActive = false;
+
+  if (terminalState) {
+    terminalState.textContent = "Not connected";
+    terminalState.className = "terminal-state";
+  }
+}
+
+function resizeActiveTerminal() {
+  if (resizing) return;
+
+  const fit = fitAddons[activeContainer];
+  if (!fit || !terminals[activeContainer]) return;
+
+  try {
+    fit.fit();
+    terminals[activeContainer].refresh(
+      0,
+      terminals[activeContainer].rows - 1
+    );
+  } catch (_) {}
+}
+
+function setActiveHost(host) {
+  if (!HOSTS.includes(host)) return;
+
+  activeContainer = host;
+
+  document.querySelectorAll(".host-item").forEach(button => {
+    button.classList.toggle(
+      "selected",
+      button.dataset.container === host
+    );
+  });
+
+  const title = document.getElementById("activeHostTitle");
+  const subtitle = document.getElementById("activeHostSubtitle");
+  const description = document.getElementById("terminalDescription");
+
+  if (title) title.textContent = "RHCSA Server";
+  if (subtitle) subtitle.textContent = "Rocky Linux terminal";
+  if (description) description.textContent = "RHCSA practice terminal";
+
+  showActiveTerminal();
+  connectTerminal(host);
+}
+
+// -------------------------------------------------------------------------
+// Persistent timer
+// -------------------------------------------------------------------------
+
+function saveTimerExpiry(timestamp) {
+  if (timestamp === null) {
+    removeStorage(TIMER_STORAGE_KEY);
+    return;
+  }
+
+  writeStorage(TIMER_STORAGE_KEY, timestamp);
+}
+
+function restoreTimerExpiry() {
+  const savedExpiry = readStorage(TIMER_STORAGE_KEY, null);
+
+  if (Number.isFinite(Number(savedExpiry)) && Number(savedExpiry) > 0) {
+    expiryTimestamp = Number(savedExpiry);
+    labCreatedLocally = true;
+  }
+}
+
+function clearCountdown() {
+  expiryTimestamp = null;
+  labCreatedLocally = false;
+  saveTimerExpiry(null);
+  renderTimer();
+}
+
+function startCountdown(seconds) {
+  expiryTimestamp = Date.now() + Math.ceil(seconds) * 1000;
+  labCreatedLocally = true;
+
+  saveTimerExpiry(expiryTimestamp);
+  renderTimer();
+}
+
+function updateTimerFromStatus(data) {
+  const remaining = Number(data.remaining_seconds);
+
+  if (
+    data.remaining_seconds !== null &&
+    data.remaining_seconds !== undefined &&
+    Number.isFinite(remaining) &&
+    remaining > 0
+  ) {
+    expiryTimestamp = Date.now() + remaining * 1000;
+    labCreatedLocally = true;
+
+    saveTimerExpiry(expiryTimestamp);
+    renderTimer();
+    return;
+  }
+
+  if (labCreatedLocally && expiryTimestamp !== null) {
+    renderTimer();
+    return;
+  }
+
+  if (data.running && expiryTimestamp === null) {
+    restoreTimerExpiry();
+
+    if (expiryTimestamp === null) {
+      startCountdown(DEFAULT_LAB_DURATION_SECONDS);
+    }
+  } else if (!data.running && !data.creating) {
+    clearCountdown();
+  }
+}
+
+function renderTimer() {
+  const timer = document.getElementById("clusterTimer");
+  if (!timer) return;
+
+  if (expiryTimestamp === null) {
+    timer.textContent = "--:--:--";
+    return;
+  }
+
+  const seconds = Math.max(
+    0,
+    Math.ceil((expiryTimestamp - Date.now()) / 1000)
+  );
+
+  const hours = String(Math.floor(seconds / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
+  const secs = String(seconds % 60).padStart(2, "0");
+
+  timer.textContent = `${hours}:${minutes}:${secs}`;
+
+  if (seconds === 0) {
+    expiryTimestamp = null;
+    labCreatedLocally = false;
+    saveTimerExpiry(null);
+    refreshStatus();
   }
 }
 
@@ -587,190 +724,111 @@ function clearTerminal() {
 // Lab status
 // -------------------------------------------------------------------------
 
-function updateHostStatus(text, connected) {
-  const statusElement = document.getElementById("rhcsaStatus");
-
-  if (statusElement) {
-    statusElement.textContent = text;
-  }
-
-  if (hostStatus) {
-    hostStatus.textContent = connected ? "Connected" : "Disconnected";
-    hostStatus.className = connected
-      ? "status-pill connected"
-      : "status-pill";
-  }
-}
-
-function updateLabButtons(data) {
-  const createButton = document.getElementById("createClusterBtn");
-  const stopButton = document.getElementById("stopClusterBtn");
-  const destroyButton = document.getElementById("destroyClusterBtn");
-
-  const creating = Boolean(data.creating);
-  const settingUp = Boolean(data.setting_up);
-  const running = Boolean(data.containers?.[HOST]?.running);
-  const hasContainers = Boolean(data.has_containers);
-
-  if (createButton && !createButton.dataset.originalText) {
-    createButton.disabled = creating || settingUp || running;
-  }
-
-  if (stopButton && !stopButton.dataset.originalText) {
-    stopButton.disabled = creating || settingUp || !running;
-  }
-
-  if (destroyButton && !destroyButton.dataset.originalText) {
-    destroyButton.disabled = creating || settingUp || !hasContainers;
-  }
-}
-
 async function refreshStatus() {
   if (statusRefreshInProgress) return;
 
   statusRefreshInProgress = true;
 
   try {
-    const data = await api(labEndpoint("/status"));
+    try {
+      await api("/api/health");
 
-    const container = data.containers?.[HOST] || {};
-    const running = Boolean(container.running);
-
-    if (data.creating) {
-      updateHostStatus("Creating...", false);
-    } else if (data.setting_up) {
-      updateHostStatus("Installing packages...", true);
-    } else if (running) {
-      updateHostStatus("Running", true);
-    } else if (data.has_containers) {
-      updateHostStatus("Stopped", false);
-    } else {
-      updateHostStatus("Not created", false);
+      if (hostStatus) {
+        hostStatus.textContent = "Connected";
+        hostStatus.className = "status-pill connected";
+      }
+    } catch (_) {
+      if (hostStatus) {
+        hostStatus.textContent = "Connection failed";
+        hostStatus.className = "status-pill";
+      }
     }
 
-    updateLabButtons(data);
+    const data = await api(labEndpoint("/status"));
+
+    HOSTS.forEach(host => {
+      const item = data.containers?.[host] || {};
+      const statusElement = document.getElementById("rhcsaStatus");
+      const button = document.querySelector(
+        `.host-item[data-container="${host}"]`
+      );
+
+      const running = item.state === "running";
+
+      button?.classList.toggle("running", running);
+      button?.classList.toggle("stopped", !running);
+
+      if (statusElement) {
+        statusElement.textContent = running
+          ? "Running"
+          : ["exited", "dead"].includes(item.state)
+            ? "Stopped"
+            : item.status || "Not created";
+      }
+    });
+
     updateTimerFromStatus(data);
 
     labReadyForTerminal = Boolean(
-      running && !data.creating && !data.setting_up
+      data.running && !data.setting_up && !data.creating
     );
 
     if (data.creating) {
-      showBusyBanner("creating");
-      setTerminalState("Creating...");
+      writeBusyBanner("creating");
     } else if (data.setting_up) {
-      showBusyBanner("setup");
-      setTerminalState("Setting up...");
+      writeBusyBanner("setup");
     } else if (labReadyForTerminal) {
-      if (labBusyMessageActive) {
-        showReadyBanner();
-      }
+      if (labBusyMessageActive) writeReadyBanner();
+      connectAllHosts();
+    } else {
+      labBusyMessageActive = false;
 
-      await connectTerminal();
-    } else if (!data.has_containers && !data.creating) {
-      clearTerminal();
-      labReadyForTerminal = false;
+      if (
+        !data.has_containers &&
+        !data.running &&
+        !data.creating &&
+        !data.setting_up
+      ) {
+        clearAllTerminalDisplays();
+      }
     }
 
-    return data;
+    const createButton = document.getElementById("createClusterBtn");
+    const stopButton = document.getElementById("stopClusterBtn");
+    const destroyButton = document.getElementById("destroyClusterBtn");
 
-  } catch (error) {
-    updateHostStatus("Unavailable", false);
-    console.error("RHCSA status:", error);
-    return null;
+    if (createButton && !createButton.dataset.originalText) {
+      createButton.disabled = Boolean(data.creating);
+    }
+
+    if (stopButton) stopButton.disabled = !data.running;
+    if (destroyButton) destroyButton.disabled = !data.has_containers;
+  } catch (_) {
+    renderTimer();
   } finally {
     statusRefreshInProgress = false;
   }
 }
 
 // -------------------------------------------------------------------------
-// Lab actions
+// Document helpers
 // -------------------------------------------------------------------------
 
-async function clusterAction(action) {
-  const buttonId = action === "create"
-    ? "createClusterBtn"
-    : action === "stop"
-      ? "stopClusterBtn"
-      : "destroyClusterBtn";
-
-  const button = document.getElementById(buttonId);
-
-  if (
-    action === "destroy" &&
-    !confirm("Destroy the RHCSA practice container and its network?")
-  ) {
-    return;
-  }
-
-  setLoading(
-    button,
-    true,
-    action === "create" ? "Creating..." :
-      action === "stop" ? "Stopping..." : "Destroying..."
+function escapeHtml(value) {
+  return String(value).replace(
+    /[&<>"']/g,
+    char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[char]
   );
-
-  try {
-    const options = {
-      method: "POST"
-    };
-
-    if (action === "create") {
-      options.body = JSON.stringify({
-        sid: socket.id
-      });
-    }
-
-    const data = await api(labEndpoint(`/${action}`), options);
-
-    setProgressMessage(
-      data.message || `RHCSA lab ${action} request completed.`,
-      "success"
-    );
-
-    if (action === "create") {
-      startCountdown(DEFAULT_LAB_DURATION_SECONDS);
-      labReadyForTerminal = false;
-      showBusyBanner("creating");
-    }
-
-    if (action === "stop" || action === "destroy") {
-      labReadyForTerminal = false;
-      labBusyMessageActive = false;
-      await closeTerminal();
-    }
-
-    if (action === "destroy") {
-      clearCountdown();
-      clearTerminalOutput();
-
-      if (terminal) {
-        terminal.reset();
-      }
-
-      busyBannerShown = false;
-      await loadProgress();
-    }
-
-    await refreshStatus();
-
-  } catch (error) {
-    setProgressMessage(error.message, "error");
-    await refreshStatus();
-  } finally {
-    setLoading(button, false);
-    await refreshStatus();
-  }
 }
 
-// -------------------------------------------------------------------------
-// Documents
-// -------------------------------------------------------------------------
-
 function markdownToHtml(markdown) {
-  const lines = String(markdown || "")
-    .replace(/\r\n/g, "\n")
-    .split("\n");
+  const lines = String(markdown).replace(/\r\n/g, "\n").split("\n");
 
   const output = [];
   let paragraph = [];
@@ -793,10 +851,7 @@ function markdownToHtml(markdown) {
   function flushParagraph() {
     if (!paragraph.length) return;
 
-    output.push(
-      `<p>${inlineMarkdown(paragraph.join(" ").trim())}</p>`
-    );
-
+    output.push(`<p>${inlineMarkdown(paragraph.join(" ").trim())}</p>`);
     paragraph = [];
   }
 
@@ -859,7 +914,6 @@ function markdownToHtml(markdown) {
       flushList();
 
       const level = heading[1].length;
-
       output.push(
         `<h${level}>${inlineMarkdown(heading[2])}</h${level}>`
       );
@@ -879,11 +933,7 @@ function markdownToHtml(markdown) {
     if (quote) {
       flushParagraph();
       flushList();
-
-      output.push(
-        `<blockquote><p>${inlineMarkdown(quote[1])}</p></blockquote>`
-      );
-
+      output.push(`<blockquote><p>${inlineMarkdown(quote[1])}</p></blockquote>`);
       continue;
     }
 
@@ -901,7 +951,7 @@ function markdownToHtml(markdown) {
       continue;
     }
 
-    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    const ordered = line.match(/^\s*\d+\.\s+(.+)$/);
 
     if (ordered) {
       flushParagraph();
@@ -924,665 +974,1439 @@ function markdownToHtml(markdown) {
   flushParagraph();
   flushList();
 
-  return output.join("\n");
+  return `<div class="markdown-body">${output.join("\n")}</div>`;
 }
 
-function renderDocumentContent(content, name) {
-  const extension = String(name || "").split(".").pop().toLowerCase();
+// -------------------------------------------------------------------------
+// Document category and sequence management
+// -------------------------------------------------------------------------
 
-  if (extension === "html" || extension === "htm") {
-    return content || "";
+function getDocumentCategory(doc) {
+  const name = String(doc.name || doc.path || "").replace(/\\/g, "/");
+  const suppliedCategory = String(doc.category || "").trim().toLowerCase();
+
+  const categoryFromField = CATEGORY_ORDER.find(
+    category => category.toLowerCase() === suppliedCategory
+  );
+
+  if (categoryFromField) return categoryFromField;
+
+  const match = name.match(/(?:^|\/)(Beginner|Intermediate|Advanced)(?:\/|$)/i);
+
+  if (match) {
+    return CATEGORY_ORDER.find(
+      category => category.toLowerCase() === match[1].toLowerCase()
+    ) || null;
   }
 
-  if (extension === "md") {
-    return markdownToHtml(content);
-  }
+  return null;
+}
 
-  return `<pre class="document-text">${escapeHtml(content || "")}</pre>`;
+/*
+ * Remove repeated entries returned by the documents API.
+ * The same document can arrive with different slash styles or casing.
+ * Keep one entry for each normalized document name.
+ */
+function normalizeDocumentKey(doc) {
+  const rawName = String(doc?.name || doc?.path || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+/g, "/");
+
+  const fileName = rawName.split("/").pop().toLowerCase();
+  const category = String(doc?.category || "")
+    .trim()
+    .toLowerCase();
+
+  if (!fileName) return "";
+
+  return `${category}::${fileName}`;
+}
+
+function deduplicateDocuments(documents) {
+  if (!Array.isArray(documents)) return [];
+
+  const uniqueDocuments = new Map();
+
+  documents.forEach(doc => {
+    if (!doc || typeof doc !== "object") return;
+
+    const key = normalizeDocumentKey(doc);
+    if (!key) return;
+
+    if (!uniqueDocuments.has(key)) {
+      uniqueDocuments.set(key, doc);
+    }
+  });
+
+  return Array.from(uniqueDocuments.values());
+}
+
+function getProgressDocuments(data = progressData) {
+  return deduplicateDocuments(
+    Array.isArray(data?.documents) ? data.documents : []
+  );
 }
 
 function getProgressDocument(name) {
-  return progressData?.documents?.find(document => document.name === name);
+  return getProgressDocuments().find(doc => doc.name === name) || null;
 }
 
-function getDocumentStatus(name) {
-  return getProgressDocument(name)?.status || "locked";
+function isDocumentCompleted(name) {
+  const doc = getProgressDocument(name);
+  return doc?.status === "completed" || doc?.completed === true;
 }
 
-function getCategoryDocuments() {
-  return documents.filter(
-    document => normalizeCategory(document.category) === selectedCategory
+function getOrderedDocuments() {
+  const progressDocuments = getProgressDocuments();
+  const progressOrder = new Map(
+    progressDocuments.map((doc, index) => [doc.name, index])
   );
+
+  return [...loadedDocuments].sort((a, b) => {
+    const categoryDifference =
+      CATEGORY_ORDER.indexOf(a.category) -
+      CATEGORY_ORDER.indexOf(b.category);
+
+    if (categoryDifference !== 0) return categoryDifference;
+
+    const aOrder = progressOrder.has(a.name)
+      ? progressOrder.get(a.name)
+      : Number.MAX_SAFE_INTEGER;
+
+    const bOrder = progressOrder.has(b.name)
+      ? progressOrder.get(b.name)
+      : Number.MAX_SAFE_INTEGER;
+
+    if (aOrder !== bOrder) {
+      return aOrder - bOrder;
+    }
+
+    return a.name.localeCompare(b.name);
+  });
 }
 
-function renderCategoryCounts() {
+function getCategoryDocuments(category) {
+  return getOrderedDocuments().filter(doc => doc.category === category);
+}
+
+function getDocumentUnlockState() {
+  const states = new Map();
+
   CATEGORY_ORDER.forEach(category => {
-    const element = document.getElementById(`${category}Count`);
-    if (!element) return;
+    let previousDocumentsCompleted = true;
 
-    const categoryDocuments = documents.filter(
-      item => normalizeCategory(item.category) === category
-    );
+    getCategoryDocuments(category).forEach(doc => {
+      const completed = isDocumentCompleted(doc.name);
+      const unlocked = previousDocumentsCompleted || completed;
 
-    const completed = categoryDocuments.filter(
-      item => getDocumentStatus(item.name) === "completed"
-    ).length;
+      states.set(doc.name, {
+        completed,
+        unlocked,
+        current: unlocked && !completed
+      });
 
-    element.textContent = `${completed}/${categoryDocuments.length}`;
+      if (!completed) {
+        previousDocumentsCompleted = false;
+      }
+    });
   });
+
+  return states;
 }
 
-function updateCategoryButtons() {
-  document.querySelectorAll(".document-category-button").forEach(button => {
-    const category = normalizeCategory(button.dataset.category);
-
-    button.classList.toggle("active", category === selectedCategory);
-  });
+function getCategoryUnlockState(category) {
+  return CATEGORY_ORDER.includes(category);
 }
 
-function renderProgress(data) {
-  progressData = data;
+function getCurrentUnlockedDocument(category = selectedCategory) {
+  const states = getDocumentUnlockState();
 
-  const total = Number(data.total || 0);
-  const completed = Number(data.completed || 0);
-  const percent = Number(data.percent || 0);
-
-  const percentElement = document.getElementById("progressPercent");
-  const countElement = document.getElementById("progressCount");
-  const barElement = document.getElementById("progressBar");
-
-  if (percentElement) {
-    percentElement.textContent = `${percent}%`;
-  }
-
-  if (countElement) {
-    countElement.textContent = `${completed} / ${total} completed`;
-  }
-
-  if (barElement) {
-    barElement.style.width = `${percent}%`;
-  }
-
-  renderCategoryCounts();
-  renderDocumentList();
+  return getCategoryDocuments(category).find(doc => {
+    const state = states.get(doc.name);
+    return state?.unlocked && !state.completed;
+  }) || null;
 }
 
-async function loadDocuments() {
-  const data = await api(labEndpoint("/documents"));
+function getFirstAvailableDocument(category) {
+  const documents = getCategoryDocuments(category);
+  const states = getDocumentUnlockState();
 
-  documents = Array.isArray(data.documents)
-    ? data.documents
-    : [];
+  return documents.find(doc => {
+    const state = states.get(doc.name);
+    return state?.unlocked && !state.completed;
+  }) || documents.find(doc => states.get(doc.name)?.unlocked) ||
+    documents[0] || null;
+}
 
-  renderCategoryCounts();
-  renderDocumentList();
+// -------------------------------------------------------------------------
+// Document content
+// -------------------------------------------------------------------------
 
-  if (selectedDocument) {
-    const updated = documents.find(
-      item => item.name === selectedDocument.name
+function displayDocumentContent(doc) {
+  const content = document.getElementById("documentContent");
+  if (!content || !doc) return;
+
+  const extension = String(doc.name || "").split(".").pop().toLowerCase();
+
+  if (extension === "html" || extension === "htm") {
+    const iframe = document.createElement("iframe");
+
+    iframe.className = "document-html-frame";
+    iframe.title = doc.title || doc.name;
+    iframe.setAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-presentation allow-forms allow-popups"
     );
+    iframe.setAttribute("loading", "eager");
+    iframe.srcdoc = String(doc.content || "");
 
-    if (updated && getDocumentStatus(updated.name) !== "locked") {
-      renderDocument(updated);
-      return;
-    }
-  }
-
-  const currentName = progressData?.current;
-
-  const currentDocument = documents.find(
-    item => item.name === currentName
-  );
-
-  if (currentDocument) {
-    selectedCategory = normalizeCategory(currentDocument.category);
-    updateCategoryButtons();
-    renderDocumentList();
-    renderDocument(currentDocument);
-    return;
-  }
-
-  const firstAvailable = documents.find(
-    item => getDocumentStatus(item.name) !== "locked"
-  );
-
-  if (firstAvailable) {
-    selectedCategory = normalizeCategory(firstAvailable.category);
-    updateCategoryButtons();
-    renderDocumentList();
-    renderDocument(firstAvailable);
+    content.replaceChildren(iframe);
+  } else if (extension === "md") {
+    content.innerHTML = markdownToHtml(doc.content || "");
   } else {
-    selectedDocument = null;
-
-    const content = document.getElementById("documentContent");
-
-    if (content) {
-      content.textContent = "No RHCSA documents are available.";
-    }
+    const pre = document.createElement("pre");
+    pre.className = "document-text-source";
+    pre.textContent = doc.content || "";
+    content.replaceChildren(pre);
   }
 }
 
-async function loadProgress() {
-  const data = await api(labEndpoint("/progress"));
-  renderProgress(data);
-}
+function selectDocument(name) {
+  const doc = loadedDocuments.find(item => item.name === name);
+  if (!doc) return;
 
-async function refreshDocuments() {
-  try {
-    await loadProgress();
-    await loadDocuments();
-    setProgressMessage("Documents refreshed.", "success");
-  } catch (error) {
-    setProgressMessage(error.message, "error");
-  }
+  const states = getDocumentUnlockState();
+  const state = states.get(name);
+
+  if (!state?.unlocked) return;
+
+  selectedDocument = doc;
+  documentSelectionVersion++;
+
+  displayDocumentContent(doc);
+  renderDocumentList();
+  renderDocumentFeedback(doc);
 }
 
 function renderDocumentList() {
   const list = document.getElementById("documentList");
   if (!list) return;
 
+  // Always clear the previous list before rendering.
   list.replaceChildren();
 
-  const categoryDocuments = getCategoryDocuments();
+  const documents = getCategoryDocuments(selectedCategory);
+  const states = getDocumentUnlockState();
 
-  if (!categoryDocuments.length) {
+  if (!documents.length) {
     const empty = document.createElement("div");
     empty.className = "document-empty";
-    empty.textContent = "No documents available in this category.";
+    empty.textContent = `No ${selectedCategory} documents found.`;
     list.appendChild(empty);
     return;
   }
 
-  categoryDocuments.forEach(item => {
-    const status = getDocumentStatus(item.name);
+  documents.forEach((doc, index) => {
+    const state = states.get(doc.name) || {
+      completed: false,
+      unlocked: false,
+      current: false
+    };
 
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "document-list-item";
+    const unlocked = state.unlocked;
+    const completed = state.completed;
 
-    if (status === "completed") {
-      button.classList.add("completed");
-    } else if (status === "locked") {
-      button.classList.add("locked");
-    } else {
-      button.classList.add("current");
-    }
+    const item = document.createElement("button");
+    item.type = "button";
+    item.dataset.documentName = doc.name;
 
-    if (selectedDocument?.name === item.name) {
-      button.classList.add("active");
-    }
+    item.className = [
+      "document-list-item",
+      completed ? "completed" : "",
+      unlocked && !completed ? "current" : "",
+      !unlocked ? "locked" : "",
+      selectedDocument?.name === doc.name ? "selected" : ""
+    ].filter(Boolean).join(" ");
 
-    const icon = document.createElement("span");
-    icon.className = "document-status-icon";
-    icon.textContent = status === "completed"
-      ? "✓"
-      : status === "locked"
-        ? "🔒"
-        : "●";
+    item.disabled = !unlocked;
+
+    const number = document.createElement("span");
+    number.className = "document-number";
+    number.textContent = String(index + 1);
 
     const title = document.createElement("span");
-    title.className = "document-list-item-title";
-    title.textContent = item.title || item.name;
+    title.className = "document-item-title";
+    title.textContent = doc.title || doc.name.split("/").pop();
 
-    button.append(icon, title);
-    button.disabled = status === "locked";
+    const status = document.createElement("span");
+    status.className = "document-item-status";
+    status.textContent = completed
+      ? "Completed"
+      : unlocked
+        ? "Available"
+        : "Locked";
 
-    button.addEventListener("click", () => {
-      renderDocument(item);
-    });
+    item.append(number, title, status);
+    item.addEventListener("click", () => selectDocument(doc.name));
 
-    list.appendChild(button);
+    list.appendChild(item);
   });
 }
 
-function renderDocument(item) {
-  if (!item) return;
+function renderDocumentCategories() {
+  const buttons = document.querySelectorAll(".document-category-button");
 
-  const status = getDocumentStatus(item.name);
+  const counts = {
+    Beginner: "beginnerCount",
+    Intermediate: "intermediateCount",
+    Advanced: "advancedCount"
+  };
 
-  const content = document.getElementById("documentContent");
-  const completeButton = document.getElementById("progressCheckBtn");
+  buttons.forEach(button => {
+    const category = button.dataset.category;
+    const documents = getCategoryDocuments(category);
+    const completed = documents.filter(doc => isDocumentCompleted(doc.name)).length;
 
-  if (!content) return;
+    button.classList.toggle("active", category === selectedCategory);
+    button.disabled = false;
 
-  if (status === "locked") {
-    content.textContent =
-      "Complete the previous document to unlock this document.";
-    return;
-  }
+    const count = document.getElementById(counts[category]);
 
-  selectedDocument = item;
+    if (count) {
+      count.textContent = `${completed}/${documents.length}`;
+    }
 
-  content.innerHTML = renderDocumentContent(item.content, item.name);
+    button.title = `${category} documents`;
+  });
+}
 
-  if (completeButton) {
-    completeButton.disabled = status === "completed";
-    completeButton.textContent = status === "completed"
-      ? "Completed"
-      : "Mark complete";
-  }
-
+function renderDocuments() {
+  renderDocumentCategories();
   renderDocumentList();
 }
 
-// -------------------------------------------------------------------------
-// Progress actions
-// -------------------------------------------------------------------------
+async function loadDocuments(preferredDocumentName = null) {
+  const content = document.getElementById("documentContent");
 
-async function markDocumentComplete() {
-  if (progressBusy || !selectedDocument) {
-    if (!selectedDocument) {
-      setProgressMessage("Select a document first.", "error");
+  try {
+    const data = await api("/api/documents");
+
+    if (!Array.isArray(data.documents)) {
+      throw new Error("Invalid document response.");
     }
 
-    return;
+    // Normalize categories and remove duplicate API entries.
+    loadedDocuments = deduplicateDocuments(
+      data.documents
+        .map(doc => ({
+          ...doc,
+          category: getDocumentCategory(doc)
+        }))
+        .filter(doc => doc.category !== null)
+    );
+
+    if (!loadedDocuments.length) {
+      selectedDocument = null;
+      content.textContent = "No RHCSA documentation files found.";
+      renderDocuments();
+      return;
+    }
+
+    if (preferredDocumentName) {
+      const preferred = loadedDocuments.find(
+        doc => doc.name === preferredDocumentName
+      );
+
+      if (preferred) {
+        selectedCategory = preferred.category;
+      }
+    }
+
+    const categoryDocuments = getCategoryDocuments(selectedCategory);
+    const states = getDocumentUnlockState();
+
+    const preferredDoc = categoryDocuments.find(
+      doc => doc.name === preferredDocumentName
+    );
+
+    const currentDoc = categoryDocuments.find(doc => {
+      const state = states.get(doc.name);
+      return state?.unlocked && !state.completed;
+    });
+
+    const selectedInCategory = categoryDocuments.find(
+      doc => doc.name === selectedDocument?.name
+    );
+
+    const target =
+      (preferredDoc && states.get(preferredDoc.name)?.unlocked
+        ? preferredDoc
+        : null) ||
+      currentDoc ||
+      (selectedInCategory && states.get(selectedInCategory.name)?.unlocked
+        ? selectedInCategory
+        : null) ||
+      categoryDocuments[0] ||
+      null;
+
+    if (target) {
+      selectedDocument = target;
+      documentSelectionVersion++;
+
+      displayDocumentContent(target);
+      renderDocumentFeedback(target);
+    } else {
+      selectedDocument = null;
+      content.textContent = `No documents found in ${selectedCategory}.`;
+    }
+
+    renderDocuments();
+  } catch (error) {
+    content.textContent = `Unable to load documents: ${error.message}`;
   }
+}
+
+// -------------------------------------------------------------------------
+// Document rating and feedback
+// -------------------------------------------------------------------------
+
+function ensureDocumentFeedbackStyles() {
+  if (document.getElementById("documentFeedbackStyles")) return;
+
+  const style = document.createElement("style");
+  style.id = "documentFeedbackStyles";
+
+  style.textContent = `
+    .document-feedback-panel {
+      margin: 22px 0 12px;
+      padding: 18px;
+      border: 1px solid #344154;
+      border-radius: 8px;
+      background: #172231;
+      color: #dce6f3;
+    }
+
+    .document-feedback-panel h3 {
+      margin: 0 0 12px;
+      font-size: 16px;
+    }
+
+    .document-feedback-stars {
+      display: flex;
+      gap: 7px;
+      margin: 8px 0 12px;
+    }
+
+    .document-feedback-star {
+      padding: 2px;
+      border: 0;
+      background: transparent;
+      color: #64748b;
+      font-size: 27px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .document-feedback-star.active,
+    .document-feedback-star:hover {
+      color: #f5b942;
+    }
+
+    .document-feedback-text {
+      display: block;
+      width: 100%;
+      min-height: 82px;
+      box-sizing: border-box;
+      margin: 8px 0 12px;
+      padding: 10px;
+      border: 1px solid #475569;
+      border-radius: 5px;
+      background: #0f1724;
+      color: #e2e8f0;
+      font: inherit;
+      resize: vertical;
+    }
+
+    .document-feedback-submit {
+      padding: 9px 16px;
+      border: 0;
+      border-radius: 5px;
+      background: #2563eb;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .document-feedback-submit:disabled {
+      opacity: .6;
+      cursor: wait;
+    }
+
+    .document-feedback-message {
+      min-height: 18px;
+      margin-top: 9px;
+      font-size: 12px;
+      color: #aab8ca;
+    }
+
+    .document-feedback-message.error {
+      color: #f87171;
+    }
+
+    .document-feedback-message.success {
+      color: #4ade80;
+    }
+  `;
+
+  document.head.appendChild(style);
+}
+
+async function renderDocumentFeedback(doc) {
+  const content = document.getElementById("documentContent");
+  if (!content || !doc) return;
+
+  const selectionVersion = documentSelectionVersion;
+
+  ensureDocumentFeedbackStyles();
+
+  const panel = document.createElement("section");
+  panel.className = "document-feedback-panel";
+
+  panel.innerHTML = `
+    <h3>Rate this document</h3>
+
+    <div class="document-feedback-stars"
+         role="radiogroup"
+         aria-label="Document rating"></div>
+
+    <label for="documentFeedbackComment">
+      Your feedback (optional)
+    </label>
+
+    <textarea
+      id="documentFeedbackComment"
+      class="document-feedback-text"
+      maxlength="2000"
+      placeholder="Share your feedback about this document..."></textarea>
+
+    <button type="button" class="document-feedback-submit">
+      Submit rating
+    </button>
+
+    <div class="document-feedback-message"
+         role="status"
+         aria-live="polite"></div>
+  `;
+
+  content.appendChild(panel);
+
+  const starsContainer = panel.querySelector(".document-feedback-stars");
+  const commentInput = panel.querySelector(".document-feedback-text");
+  const submitButton = panel.querySelector(".document-feedback-submit");
+  const message = panel.querySelector(".document-feedback-message");
+
+  let selectedRating = 0;
+
+  function paintStars() {
+    starsContainer.querySelectorAll("button").forEach(star => {
+      const value = Number(star.dataset.rating);
+
+      star.classList.toggle("active", value <= selectedRating);
+      star.setAttribute("aria-checked", String(value === selectedRating));
+    });
+  }
+
+  for (let value = 1; value <= 5; value++) {
+    const star = document.createElement("button");
+
+    star.type = "button";
+    star.className = "document-feedback-star";
+    star.dataset.rating = String(value);
+    star.textContent = "★";
+    star.setAttribute("role", "radio");
+    star.setAttribute("aria-label", `${value} out of 5 stars`);
+    star.setAttribute("aria-checked", "false");
+
+    star.addEventListener("click", () => {
+      selectedRating = value;
+      paintStars();
+    });
+
+    starsContainer.appendChild(star);
+  }
+
+  try {
+    const query = new URLSearchParams({
+      lab: CURRENT_LAB,
+      name: doc.name
+    });
+
+    const existing = await api(
+      `/api/documents/feedback?${query.toString()}`
+    );
+
+    if (
+      !panel.isConnected ||
+      selectedDocument?.name !== doc.name ||
+      selectionVersion !== documentSelectionVersion
+    ) {
+      return;
+    }
+
+    if (existing.feedback) {
+      selectedRating = Number(existing.feedback.rating) || 0;
+      commentInput.value = existing.feedback.feedback || "";
+      paintStars();
+    }
+  } catch (error) {
+    if (panel.isConnected) {
+      message.textContent = error.message || "Unable to load saved rating.";
+      message.classList.add("error");
+    }
+  }
+
+  submitButton.addEventListener("click", async () => {
+    if (!selectedRating) {
+      message.textContent = "Select a star rating before submitting.";
+      message.className = "document-feedback-message error";
+      return;
+    }
+
+    submitButton.disabled = true;
+    message.textContent = "Submitting...";
+    message.className = "document-feedback-message";
+
+    try {
+      await api("/api/documents/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          lab: CURRENT_LAB,
+          name: doc.name,
+          rating: selectedRating,
+          feedback: commentInput.value.trim()
+        })
+      });
+
+      message.textContent = "Your rating and feedback have been saved.";
+      message.className = "document-feedback-message success";
+    } catch (error) {
+      message.textContent = error.message || "Unable to save feedback.";
+      message.className = "document-feedback-message error";
+    } finally {
+      submitButton.disabled = false;
+    }
+  });
+}
+
+// -------------------------------------------------------------------------
+// Category selection
+// -------------------------------------------------------------------------
+
+function selectCategory(category) {
+  if (!CATEGORY_ORDER.includes(category)) return;
+
+  selectedCategory = category;
+
+  const firstDocument = getFirstAvailableDocument(category);
+
+  if (firstDocument) {
+    selectedDocument = firstDocument;
+    documentSelectionVersion++;
+
+    displayDocumentContent(firstDocument);
+    renderDocumentFeedback(firstDocument);
+  } else {
+    selectedDocument = null;
+    documentSelectionVersion++;
+
+    const content = document.getElementById("documentContent");
+
+    if (content) {
+      content.textContent = `No documents found in ${category}.`;
+    }
+  }
+
+  renderDocuments();
+}
+
+document.querySelectorAll(".document-category-button").forEach(button => {
+  button.addEventListener("click", () => {
+    selectCategory(button.dataset.category);
+  });
+});
+
+// -------------------------------------------------------------------------
+// Progress tracking
+// -------------------------------------------------------------------------
+
+function setProgressMessage(text, kind) {
+  const message = document.getElementById("progressMessage");
+  if (!message) return;
+
+  message.textContent = text || "";
+  message.className = `progress-message${kind ? ` ${kind}` : ""}`;
+}
+
+function getCurrentProgressDocument(data) {
+  const documents = getProgressDocuments(data);
+
+  const currentName =
+    data?.current ||
+    data?.current_document ||
+    data?.currentDocument ||
+    data?.current_doc;
+
+  if (currentName && typeof currentName === "object") {
+    return documents.find(doc => doc.name === currentName.name) || currentName;
+  }
+
+  return (
+    documents.find(doc => doc.name === currentName) ||
+    documents.find(doc => doc.status === "current") ||
+    documents.find(doc => doc.status === "in_progress") ||
+    documents.find(doc => doc.status !== "completed") ||
+    null
+  );
+}
+
+function renderProgress(data) {
+  if (!data || typeof data !== "object") return;
+
+  progressData = data;
+
+  const bar = document.getElementById("progressBar");
+  const percent = document.getElementById("progressPercent");
+  const count = document.getElementById("progressCount");
+  const checkButton = document.getElementById("progressCheckBtn");
+
+  const documents = getProgressDocuments(data);
+  const completed = documents.filter(
+    doc => doc.status === "completed" || doc.completed === true
+  ).length;
+
+  const total = Number(data.total ?? documents.length);
+  const percentage = Number(
+    data.percent ?? (total ? completed / total * 100 : 0)
+  );
+
+  const allCompleted = total > 0 && completed >= total;
+
+  if (bar) bar.style.width = `${percentage}%`;
+  if (percent) percent.textContent = `${Math.round(percentage)}%`;
+
+  if (count) {
+    count.textContent = `${completed} / ${total} completed`;
+  }
+
+  const currentDoc = getCurrentProgressDocument(data);
+
+  if (checkButton) {
+    checkButton.disabled = progressBusy || allCompleted || !currentDoc;
+
+    checkButton.textContent = allCompleted
+      ? "All documents completed"
+      : currentDoc?.has_check
+        ? "Run check"
+        : "Mark complete";
+  }
+
+  renderDocuments();
+}
+
+async function loadProgress() {
+  if (progressBusy) return null;
+
+  try {
+    const data = await api(labEndpoint("/progress"));
+    renderProgress(data);
+    return data;
+  } catch (error) {
+    setProgressMessage(error.message, "error");
+    return null;
+  }
+}
+
+async function completeCurrentDocument() {
+  if (progressBusy) return;
 
   const button = document.getElementById("progressCheckBtn");
 
   progressBusy = true;
-  setLoading(button, true, "Saving...");
   setProgressMessage("", "");
 
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Checking...";
+  }
+
   try {
-    const data = await api(labEndpoint("/progress/complete"), {
-      method: "POST",
-      body: JSON.stringify({
-        name: selectedDocument.name
-      })
-    });
+    const latestProgress = await api(labEndpoint("/progress"));
+    progressData = latestProgress;
 
-    renderProgress(data);
+    const name = selectedDocument?.name;
 
-    const nextDocument = documents.find(
-      item => item.name === data.current
+    if (!name) {
+      throw new Error("Select a document before marking it complete.");
+    }
+
+    const currentDoc = getProgressDocuments(latestProgress).find(
+      doc => doc.name === name
     );
 
+    if (!currentDoc) {
+      throw new Error("The selected document was not found in progress data.");
+    }
+
+    if (currentDoc.status === "completed" || currentDoc.completed === true) {
+      throw new Error("This document is already completed.");
+    }
+
+    const result = await api(labEndpoint("/progress/complete"), {
+      method: "POST",
+      body: JSON.stringify({ name })
+    });
+
+    let updatedProgress = result;
+
+    if (!Array.isArray(updatedProgress.documents)) {
+      updatedProgress = await api(labEndpoint("/progress"));
+    }
+
+    progressData = updatedProgress;
+
+    const completedDocument = loadedDocuments.find(
+      doc => doc.name === name
+    );
+
+    const currentCategory = completedDocument?.category || selectedCategory;
+    selectedCategory = currentCategory;
+
+    const nextDocument = getCurrentUnlockedDocument(currentCategory);
+
     if (nextDocument) {
-      selectedCategory = normalizeCategory(nextDocument.category);
-      updateCategoryButtons();
-      renderDocumentList();
-      renderDocument(nextDocument);
+      selectedDocument = nextDocument;
+      documentSelectionVersion++;
+
+      displayDocumentContent(nextDocument);
+      renderDocumentFeedback(nextDocument);
     } else {
-      const completedDocument = documents.find(
-        item => item.name === selectedDocument.name
+      const categoryDocuments = getCategoryDocuments(currentCategory);
+      const categoryCompleted = categoryDocuments.every(
+        doc => isDocumentCompleted(doc.name)
       );
 
-      if (completedDocument) {
-        renderDocument(completedDocument);
+      if (categoryCompleted) {
+        const nextCategory = CATEGORY_ORDER[
+          CATEGORY_ORDER.indexOf(currentCategory) + 1
+        ];
+
+        if (nextCategory && getCategoryDocuments(nextCategory).length) {
+          selectedCategory = nextCategory;
+
+          const firstNextCategoryDocument =
+            getFirstAvailableDocument(nextCategory);
+
+          if (firstNextCategoryDocument) {
+            selectedDocument = firstNextCategoryDocument;
+            documentSelectionVersion++;
+
+            displayDocumentContent(firstNextCategoryDocument);
+            renderDocumentFeedback(firstNextCategoryDocument);
+          }
+        } else {
+          selectedDocument = completedDocument || null;
+        }
       }
     }
 
+    renderProgress(updatedProgress);
+
     setProgressMessage(
-      data.complete
-        ? "All RHCSA documents completed."
-        : "Document completed. Next document unlocked.",
+      updatedProgress.complete || updatedProgress.completed_all
+        ? "All documents completed."
+        : "Document completed. Next document opened.",
       "success"
     );
-
   } catch (error) {
     setProgressMessage(error.message, "error");
 
     try {
-      await loadProgress();
-      await loadDocuments();
+      const latestProgress = await api(labEndpoint("/progress"));
+      renderProgress(latestProgress);
     } catch (_) {}
-
   } finally {
     progressBusy = false;
-    setLoading(button, false);
+
+    if (progressData) {
+      renderProgress(progressData);
+    } else if (button) {
+      button.disabled = false;
+    }
   }
 }
 
 async function resetProgress() {
   if (progressBusy) return;
 
-  if (!confirm("Reset RHCSA progress and lock all documents except the first?")) {
+  if (!confirm("Reset progress and lock all documents except the first?")) {
     return;
   }
 
   const button = document.getElementById("progressResetBtn");
 
   progressBusy = true;
-  setLoading(button, true, "Resetting...");
   setProgressMessage("", "");
+
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Resetting...";
+  }
 
   try {
     const data = await api(labEndpoint("/progress/reset"), {
       method: "POST"
     });
 
+    let updatedProgress = data;
+
+    if (!Array.isArray(updatedProgress.documents)) {
+      updatedProgress = await api(labEndpoint("/progress"));
+    }
+
+    selectedCategory = "Beginner";
     selectedDocument = null;
-    selectedCategory = "beginner";
+    documentSelectionVersion++;
 
-    renderProgress(data);
-    updateCategoryButtons();
-
+    renderProgress(updatedProgress);
     await loadDocuments();
 
-    setProgressMessage("RHCSA progress reset.", "success");
-
+    setProgressMessage("Progress reset.", "success");
   } catch (error) {
     setProgressMessage(error.message, "error");
-
   } finally {
     progressBusy = false;
-    setLoading(button, false);
+
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Reset";
+    }
+
+    if (progressData) {
+      renderProgress(progressData);
+    }
   }
 }
 
 // -------------------------------------------------------------------------
-// Category controls
+// Lab actions
 // -------------------------------------------------------------------------
 
-function initializeCategories() {
-  document.querySelectorAll(".document-category-button").forEach(button => {
-    button.addEventListener("click", () => {
-      selectedCategory = normalizeCategory(button.dataset.category);
+async function clusterAction(action) {
+  const buttonId = action === "create"
+    ? "createClusterBtn"
+    : action === "stop"
+      ? "stopClusterBtn"
+      : "destroyClusterBtn";
 
-      updateCategoryButtons();
-      renderDocumentList();
+  const button = document.getElementById(buttonId);
 
-      const categoryDocuments = getCategoryDocuments();
+  if (
+    action === "destroy" &&
+    !confirm("Destroy the RHCSA lab and its resources?")
+  ) {
+    return;
+  }
 
-      const activeDocument = categoryDocuments.find(
-        item => item.name === selectedDocument?.name
-      );
+  setLoading(
+    button,
+    true,
+    action === "create" ? "Creating..." : "Working..."
+  );
 
-      if (activeDocument && getDocumentStatus(activeDocument.name) !== "locked") {
-        renderDocument(activeDocument);
-        return;
-      }
+  try {
+    const payload = action === "create"
+      ? { sid: socket.id }
+      : undefined;
 
-      const firstAvailable = categoryDocuments.find(
-        item => getDocumentStatus(item.name) !== "locked"
-      );
-
-      if (firstAvailable) {
-        renderDocument(firstAvailable);
-      } else {
-        selectedDocument = null;
-
-        const content = document.getElementById("documentContent");
-
-        if (content) {
-          content.textContent =
-            "No unlocked documents in this category.";
-        }
-
-        const completeButton = document.getElementById("progressCheckBtn");
-
-        if (completeButton) {
-          completeButton.disabled = true;
-        }
-      }
+    await api(labEndpoint(`/${action}`), {
+      method: "POST",
+      ...(payload ? { body: JSON.stringify(payload) } : {})
     });
-  });
+
+    if (action === "create") {
+      playSound(startSound);
+
+      HOSTS.forEach(clearTerminalDisplay);
+
+      startCountdown(DEFAULT_LAB_DURATION_SECONDS);
+      labReadyForTerminal = false;
+
+      writeBusyBanner("creating");
+    }
+
+    if (action === "stop" || action === "destroy") {
+      playSound(stopSound);
+
+      clearCountdown();
+
+      labReadyForTerminal = false;
+      labBusyMessageActive = false;
+
+      HOSTS.forEach(host => {
+        delete busyBannerShown[host];
+        closeTerminalSession(host);
+      });
+    }
+
+    if (action === "destroy") {
+      clearAllTerminalDisplays();
+    }
+
+    await refreshStatus();
+  } catch (error) {
+    alert(error.message);
+
+    if (action === "create") clearCountdown();
+  } finally {
+    setLoading(button, false);
+    await refreshStatus();
+  }
 }
 
 // -------------------------------------------------------------------------
 // Workspace controls
 // -------------------------------------------------------------------------
 
-function initializeWorkspaceControls() {
+(function initializeWorkspaceControls() {
   const workspace = document.getElementById("workspace");
   const horizontalSplitter = document.getElementById("horizontalSplitter");
   const verticalSplitter = document.getElementById("verticalSplitter");
 
+  const terminalMaximizeBtn =
+    document.getElementById("terminalMaximizeBtn");
+
+  const documentMaximizeBtn =
+    document.getElementById("documentMaximizeBtn");
+
   const terminalPanel = document.getElementById("terminalPanel");
   const documentsPanel = document.getElementById("documentsPanel");
 
-  const terminalMaximizeButton = document.getElementById("terminalMaximizeBtn");
-  const documentMaximizeButton = document.getElementById("documentMaximizeBtn");
+  if (!workspace) return;
 
-  function maximizePanel(panel, name) {
-    if (!panel) return;
+  let maximizedPanel = null;
 
-    if (maximizedPanel === name) {
-      panel.classList.remove("maximized");
-      maximizedPanel = null;
-    } else {
-      terminalPanel?.classList.remove("maximized");
-      documentsPanel?.classList.remove("maximized");
-
-      panel.classList.add("maximized");
-      maximizedPanel = name;
-    }
-
-    resizeTerminal();
+  function fitTerminal() {
+    requestAnimationFrame(resizeActiveTerminal);
   }
 
-  terminalMaximizeButton?.addEventListener("click", () => {
-    maximizePanel(terminalPanel, "terminal");
+  function setMaximized(panel) {
+    const isAlreadyMaximized = maximizedPanel === panel;
+
+    workspace.classList.remove(
+      "terminal-maximized",
+      "documents-maximized"
+    );
+
+    maximizedPanel = isAlreadyMaximized ? null : panel;
+
+    if (maximizedPanel) {
+      workspace.classList.add(
+        maximizedPanel === "terminal"
+          ? "terminal-maximized"
+          : "documents-maximized"
+      );
+    }
+
+    if (terminalMaximizeBtn) {
+      terminalMaximizeBtn.title =
+        maximizedPanel === "terminal"
+          ? "Restore terminal layout"
+          : "Maximize terminal";
+
+      terminalMaximizeBtn.setAttribute(
+        "aria-label",
+        terminalMaximizeBtn.title
+      );
+    }
+
+    if (documentMaximizeBtn) {
+      documentMaximizeBtn.title =
+        maximizedPanel === "documents"
+          ? "Restore document layout"
+          : "Maximize documents";
+
+      documentMaximizeBtn.setAttribute(
+        "aria-label",
+        documentMaximizeBtn.title
+      );
+    }
+
+    fitTerminal();
+  }
+
+  terminalMaximizeBtn?.addEventListener("click", () => {
+    setMaximized("terminal");
   });
 
-  documentMaximizeButton?.addEventListener("click", () => {
-    maximizePanel(documentsPanel, "documents");
+  documentMaximizeBtn?.addEventListener("click", () => {
+    setMaximized("documents");
   });
 
-  if (horizontalSplitter && workspace) {
+  if (horizontalSplitter && terminalPanel && documentsPanel) {
     let dragging = false;
+    let startX = 0;
+    let startWidth = 0;
 
     horizontalSplitter.addEventListener("pointerdown", event => {
       if (maximizedPanel) return;
 
       dragging = true;
+      startX = event.clientX;
+      startWidth = terminalPanel.getBoundingClientRect().width;
+
       horizontalSplitter.setPointerCapture(event.pointerId);
-      document.body.classList.add("resizing");
+      document.body.classList.add("resizing-horizontal");
+      event.preventDefault();
     });
 
     horizontalSplitter.addEventListener("pointermove", event => {
-      if (!dragging) return;
+      if (!dragging || maximizedPanel) return;
 
-      const rect = workspace.getBoundingClientRect();
-      const percentage = ((event.clientX - rect.left) / rect.width) * 100;
+      const bounds = workspace.getBoundingClientRect();
 
-      const value = Math.max(25, Math.min(75, percentage));
+      const availableWidth =
+        bounds.width -
+        horizontalSplitter.getBoundingClientRect().width -
+        32;
 
-      workspace.style.gridTemplateColumns =
-        `minmax(0, ${value}fr) 6px minmax(0, ${100 - value}fr)`;
+      const minWidth = 220;
+      const maxWidth = availableWidth - minWidth;
 
-      resizeTerminal();
+      const leftWidth = Math.max(
+        minWidth,
+        Math.min(maxWidth, startWidth + event.clientX - startX)
+      );
+
+      workspace.style.setProperty("--terminal-width", `${leftWidth}px`);
+      workspace.style.setProperty(
+        "--documents-width",
+        `${availableWidth - leftWidth}px`
+      );
+
+      fitTerminal();
     });
 
-    const stopDragging = () => {
+    function stopHorizontalDragging() {
       dragging = false;
-      document.body.classList.remove("resizing");
-      resizeTerminal();
-    };
+      document.body.classList.remove("resizing-horizontal");
+      fitTerminal();
+    }
 
-    horizontalSplitter.addEventListener("pointerup", stopDragging);
-    horizontalSplitter.addEventListener("pointercancel", stopDragging);
+    horizontalSplitter.addEventListener("pointerup", stopHorizontalDragging);
+    horizontalSplitter.addEventListener("pointercancel", stopHorizontalDragging);
+    horizontalSplitter.addEventListener(
+      "lostpointercapture",
+      stopHorizontalDragging
+    );
+
+    horizontalSplitter.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+
+      event.preventDefault();
+
+      const bounds = workspace.getBoundingClientRect();
+
+      const availableWidth =
+        bounds.width -
+        horizontalSplitter.getBoundingClientRect().width -
+        32;
+
+      const minWidth = 220;
+      const maxWidth = availableWidth - minWidth;
+      const current = terminalPanel.getBoundingClientRect().width;
+
+      const next = Math.max(
+        minWidth,
+        Math.min(
+          maxWidth,
+          current + (event.key === "ArrowRight" ? 20 : -20)
+        )
+      );
+
+      workspace.style.setProperty("--terminal-width", `${next}px`);
+      workspace.style.setProperty(
+        "--documents-width",
+        `${availableWidth - next}px`
+      );
+
+      fitTerminal();
+    });
   }
 
   if (verticalSplitter) {
     let dragging = false;
+    let startY = 0;
+    let startHeight = 0;
 
     verticalSplitter.addEventListener("pointerdown", event => {
+      if (maximizedPanel) return;
+
       dragging = true;
+      startY = event.clientY;
+      startHeight = workspace.getBoundingClientRect().height;
+
       verticalSplitter.setPointerCapture(event.pointerId);
-      document.body.classList.add("resizing");
+      document.body.classList.add("resizing-vertical");
+      event.preventDefault();
     });
 
     verticalSplitter.addEventListener("pointermove", event => {
-      if (!dragging) return;
+      if (!dragging || maximizedPanel) return;
 
-      const header = document.getElementById("pageHeader");
-      const topControls = document.querySelector(".top-controls");
-      const environmentHeading = document.querySelector(".environment-heading");
-
-      if (!header || !topControls || !environmentHeading) return;
-
-      const minimum = 250;
-      const maximum = window.innerHeight - 250;
-      const height = Math.max(
-        minimum,
-        Math.min(maximum, event.clientY - environmentHeading.getBoundingClientRect().top)
+      const newHeight = Math.max(
+        300,
+        startHeight + event.clientY - startY
       );
 
-      document.documentElement.style.setProperty(
-        "--workspace-height",
-        `${height}px`
-      );
-
-      resizeTerminal();
+      workspace.style.height = `${newHeight}px`;
+      fitTerminal();
     });
 
-    const stopDragging = () => {
+    function stopVerticalDragging() {
       dragging = false;
-      document.body.classList.remove("resizing");
-      resizeTerminal();
-    };
+      document.body.classList.remove("resizing-vertical");
+      fitTerminal();
+    }
 
-    verticalSplitter.addEventListener("pointerup", stopDragging);
-    verticalSplitter.addEventListener("pointercancel", stopDragging);
+    verticalSplitter.addEventListener("pointerup", stopVerticalDragging);
+    verticalSplitter.addEventListener("pointercancel", stopVerticalDragging);
+    verticalSplitter.addEventListener(
+      "lostpointercapture",
+      stopVerticalDragging
+    );
+
+    verticalSplitter.addEventListener("keydown", event => {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+
+      event.preventDefault();
+
+      const currentHeight = workspace.getBoundingClientRect().height;
+      const adjustment = event.key === "ArrowDown" ? 20 : -20;
+
+      workspace.style.height =
+        `${Math.max(300, currentHeight + adjustment)}px`;
+
+      fitTerminal();
+    });
   }
 
-  window.addEventListener("resize", resizeTerminal);
-}
+  window.addEventListener("resize", fitTerminal);
+})();
+
+// -------------------------------------------------------------------------
+// Document pane toggle
+// -------------------------------------------------------------------------
+
+(function initializeDocumentListToggle() {
+  const documentsPanel = document.getElementById("documentsPanel");
+  const toggleButton = document.getElementById("toggleDocumentListBtn");
+
+  if (!documentsPanel || !toggleButton) return;
+
+  function updateToggleState() {
+    const isHidden = documentsPanel.classList.contains("hide-document-list");
+
+    toggleButton.textContent = isHidden ? "▶" : "◀";
+    toggleButton.title = isHidden
+      ? "Show document list"
+      : "Hide document list";
+
+    toggleButton.setAttribute("aria-label", toggleButton.title);
+    toggleButton.setAttribute("aria-expanded", String(!isHidden));
+  }
+
+  /*
+   * Handle the click during document capture.
+   * This prevents any additional click handlers on the button, including
+   * an inline HTML handler, from toggling the class a second time.
+   */
+  document.addEventListener("click", event => {
+    const clickedButton = event.target.closest("#toggleDocumentListBtn");
+
+    if (!clickedButton || clickedButton !== toggleButton) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    documentsPanel.classList.toggle("hide-document-list");
+    updateToggleState();
+
+    requestAnimationFrame(resizeActiveTerminal);
+  }, true);
+
+  updateToggleState();
+})();
+
+// -------------------------------------------------------------------------
+// Event listeners
+// -------------------------------------------------------------------------
+
+document.querySelectorAll(".host-item").forEach(button => {
+  button.addEventListener("click", () => {
+    setActiveHost(button.dataset.container);
+  });
+});
+
+document.getElementById("createClusterBtn")
+  ?.addEventListener("click", () => clusterAction("create"));
+
+document.getElementById("stopClusterBtn")
+  ?.addEventListener("click", () => clusterAction("stop"));
+
+document.getElementById("destroyClusterBtn")
+  ?.addEventListener("click", () => clusterAction("destroy"));
+
+document.getElementById("refreshBtn")
+  ?.addEventListener("click", refreshStatus);
+
+document.getElementById("progressCheckBtn")
+  ?.addEventListener("click", completeCurrentDocument);
+
+document.getElementById("progressResetBtn")
+  ?.addEventListener("click", resetProgress);
+
+document.getElementById("documentsButton")?.addEventListener("click", () => {
+  const documentsPanel = document.getElementById("documentsPanel");
+  if (!documentsPanel) return;
+
+  documentsPanel.scrollIntoView({
+    behavior: "smooth",
+    block: "start"
+  });
+
+  documentsPanel.classList.add("documents-highlight");
+
+  window.setTimeout(() => {
+    documentsPanel.classList.remove("documents-highlight");
+  }, 1200);
+});
+
+document.getElementById("startBtn")?.addEventListener("click", async () => {
+  try {
+    await api(
+      labEndpoint(`/containers/${encodeURIComponent(activeContainer)}/start`),
+      { method: "POST" }
+    );
+
+    playSound(startSound);
+    await refreshStatus();
+    await connectTerminal(activeContainer);
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+document.getElementById("stopBtn")?.addEventListener("click", async () => {
+  try {
+    await api(
+      labEndpoint(`/containers/${encodeURIComponent(activeContainer)}/stop`),
+      { method: "POST" }
+    );
+
+    playSound(stopSound);
+
+    await closeTerminalSession(activeContainer);
+    clearTerminalDisplay(activeContainer);
+    await refreshStatus();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+document.getElementById("deleteBtn")?.addEventListener("click", async () => {
+  if (!confirm("Destroy the RHCSA server?")) return;
+
+  try {
+    await api(
+      labEndpoint(`/containers/${encodeURIComponent(activeContainer)}`),
+      { method: "DELETE" }
+    );
+
+    playSound(stopSound);
+
+    await closeTerminalSession(activeContainer);
+    clearTerminalDisplay(activeContainer);
+    await refreshStatus();
+  } catch (error) {
+    alert(error.message);
+  }
+});
 
 // -------------------------------------------------------------------------
 // Socket events
 // -------------------------------------------------------------------------
 
-function initializeSocketEvents() {
-  socket.on("cluster_complete", data => {
-    if (data.lab !== CURRENT_LAB) return;
+socket.on("cluster_complete", async data => {
+  if (data.lab && data.lab !== CURRENT_LAB) return;
 
-    setProgressMessage(
-      data.message || (
-        data.success
-          ? "RHCSA lab created successfully."
-          : "RHCSA lab creation failed."
-      ),
-      data.success ? "success" : "error"
-    );
-
-    refreshStatus();
-  });
-
-  socket.on("lab_ready", data => {
-    if (data.lab !== CURRENT_LAB) return;
-
-    setProgressMessage(
-      data.message || "RHCSA setup completed.",
-      data.success ? "success" : "error"
-    );
-
-    refreshStatus();
-  });
-
-  socket.on("cluster_expired", data => {
-    if (data.lab !== CURRENT_LAB) return;
-
-    setProgressMessage(
-      data.message || "RHCSA lab expired and was destroyed.",
-      "error"
-    );
-
-    labReadyForTerminal = false;
+  if (data.success) {
+    await refreshStatus();
+    await connectTerminal(activeContainer);
+  } else {
     clearCountdown();
-    clearTerminal();
-    refreshStatus();
-  });
-}
+    clearAllTerminalDisplays();
+    await refreshStatus();
+  }
 
-// -------------------------------------------------------------------------
-// Event bindings
-// -------------------------------------------------------------------------
+  alert(data.message || (
+    data.success ? "Lab created." : "Creation failed."
+  ));
+});
 
-function initializeButtons() {
-  document.getElementById("createClusterBtn")?.addEventListener(
-    "click",
-    () => clusterAction("create")
-  );
+socket.on("lab_ready", async data => {
+  if (data.lab && data.lab !== CURRENT_LAB) return;
 
-  document.getElementById("stopClusterBtn")?.addEventListener(
-    "click",
-    () => clusterAction("stop")
-  );
+  await refreshStatus();
 
-  document.getElementById("destroyClusterBtn")?.addEventListener(
-    "click",
-    () => clusterAction("destroy")
-  );
+  if (data.success === false) {
+    alert(data.message || "Lab setup failed.");
+  }
+});
 
-  document.getElementById("refreshBtn")?.addEventListener(
-    "click",
-    async () => {
-      await refreshStatus();
-      await refreshDocuments();
-    }
-  );
+socket.on("cluster_expired", async data => {
+  if (data.lab && data.lab !== CURRENT_LAB) return;
 
-  document.getElementById("progressCheckBtn")?.addEventListener(
-    "click",
-    markDocumentComplete
-  );
+  playSound(stopSound);
 
-  document.getElementById("progressResetBtn")?.addEventListener(
-    "click",
-    resetProgress
-  );
+  clearCountdown();
+  clearAllTerminalDisplays();
 
-  document.getElementById("documentsButton")?.addEventListener(
-    "click",
-    () => {
-      const panel = document.getElementById("documentsPanel");
-      if (!panel) return;
+  await refreshStatus();
 
-      panel.scrollIntoView({
-        behavior: "smooth",
-        block: "start"
-      });
+  alert(data.message || "The lab has expired.");
+});
 
-      panel.classList.add("documents-highlight");
-
-      setTimeout(() => {
-        panel.classList.remove("documents-highlight");
-      }, 1200);
-    }
-  );
-
-  const toggleDocumentListButton =
-    document.getElementById("toggleDocumentListBtn");
-
-  toggleDocumentListButton?.addEventListener("click", function () {
-    const panel = document.getElementById("documentsPanel");
-    if (!panel) return;
-
-    const hidden = panel.classList.toggle("hide-document-list");
-
-    this.textContent = hidden ? "▶" : "◀";
-    this.title = hidden ? "Show document list" : "Hide document list";
-    this.setAttribute("aria-label", this.title);
-    this.setAttribute("aria-expanded", String(!hidden));
-
-    resizeTerminal();
-  });
-}
+socket.on("connect", refreshStatus);
 
 // -------------------------------------------------------------------------
 // Initialization
 // -------------------------------------------------------------------------
 
-async function initializeRhcsa() {
-  initializeTerminal();
-  initializeButtons();
-  initializeCategories();
-  initializeWorkspaceControls();
-  initializeSocketEvents();
+restoreTimerExpiry();
 
-  try {
-    await refreshStatus();
-    await loadProgress();
-    await loadDocuments();
-  } catch (error) {
-    setProgressMessage(error.message, "error");
-  }
+createLocalTerminal(activeContainer);
+showActiveTerminal();
 
-  setInterval(refreshStatus, 10000);
-  setInterval(renderTimer, 1000);
-}
+refreshStatus();
 
-document.addEventListener("DOMContentLoaded", initializeRhcsa);
+loadDocuments().then(() => {
+  selectCategory(selectedCategory);
+});
+
+loadProgress();
+
+setInterval(renderTimer, 1000);
+setInterval(refreshStatus, 10000);
+setInterval(loadProgress, 5000);
