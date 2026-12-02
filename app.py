@@ -7,6 +7,7 @@ import files.ansible as ansible
 import files.jenkins_lab as jenkins_lab
 import files.shell_scripting as shell_scripting
 import files.linux as Linux
+import files.rhcsa as rhcsa
 import files.auth as auth
 import files.users as users
 import files.contribute as contribute
