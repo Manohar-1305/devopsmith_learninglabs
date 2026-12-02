@@ -1,0 +1,644 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VM Ansible Lab</title>
+
+  <link rel="stylesheet"
+        href="{{ url_for('static', filename='ansible.css') }}" />
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
+
+  <script src="{{ url_for('static', filename='document-feedback.js', v='1') }}"></script>
+
+  <style>
+    #documentsPanel {
+      display: grid;
+      grid-template-columns: minmax(190px, 25%) minmax(0, 1fr);
+      grid-template-rows: auto auto auto minmax(0, 1fr);
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #progressPanel {
+      grid-column: 1 / -1;
+      grid-row: 1;
+    }
+
+    #documentsPanel > .section-heading {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+
+    .progress-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: nowrap;
+    }
+
+    /* Difficulty category buttons */
+    #documentCategories {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: 100px;
+      flex: 0 0 auto;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .document-category-button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 9px 16px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      color: #ffffff;
+      cursor: pointer;
+      transition: background .2s, border-color .2s, filter .2s;
+    }
+
+    /* Beginner - Green */
+    .document-category-button[data-category="Beginner"] {
+      background: #16a34a;
+      border-color: #15803d;
+    }
+
+    .document-category-button[data-category="Beginner"]:hover {
+      background: #15803d;
+    }
+
+    /* Intermediate - Orange */
+    .document-category-button[data-category="Intermediate"] {
+      background: #ea580c;
+      border-color: #c2410c;
+    }
+
+    .document-category-button[data-category="Intermediate"]:hover {
+      background: #c2410c;
+    }
+
+    /* Advanced - Red */
+    .document-category-button[data-category="Advanced"] {
+      background: #dc2626;
+      border-color: #b91c1c;
+    }
+
+    .document-category-button[data-category="Advanced"]:hover {
+      background: #b91c1c;
+    }
+
+    /* Active category */
+    .document-category-button.active {
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
+      filter: brightness(1.12);
+    }
+
+    .document-category-button:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    /* Progress count badges */
+    .category-count {
+      padding: 2px 7px;
+      border-radius: 10px;
+      background: #166534;
+      color: #dcfce7;
+      font-size: 11px;
+    }
+
+    .document-list-header {
+      grid-column: 1;
+      grid-row: 3;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+      padding: 7px 10px;
+      background: #202d3e;
+      border-right: 1px solid #344154;
+      border-bottom: 1px solid #344154;
+    }
+
+    .document-list-heading-text {
+      min-width: 0;
+      color: #dce6f3;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .document-list-heading-text strong,
+    .document-list-heading-text span {
+      display: block;
+    }
+
+    .document-list-heading-text strong {
+      color: #f1f5f9;
+      font-size: 12px;
+    }
+
+    .document-list-heading-text span {
+      color: #aab8ca;
+      font-size: 10px;
+    }
+
+    .document-pane-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      flex: 0 0 20px;
+      padding: 0;
+      border: 1px solid #475569;
+      border-radius: 4px;
+      background: #202d3e;
+      color: #e2e8f0;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .document-pane-toggle:hover {
+      background: #344154;
+      border-color: #64748b;
+    }
+
+    #documentList {
+      grid-column: 1;
+      grid-row: 4;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+      max-height: none;
+      padding: 10px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: #172231;
+      border-right: 1px solid #344154;
+      border-bottom: none;
+    }
+
+    .document-list-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      min-height: 42px;
+      flex-shrink: 0;
+      padding: 8px;
+      border: 1px solid #344154;
+      border-radius: 5px;
+      background: #202d3e;
+      color: #dce6f3;
+      text-align: left;
+      cursor: pointer;
+      transition: background .15s, border-color .15s;
+    }
+
+    .document-list-item:hover:not(:disabled) {
+      background: #2a3a50;
+      border-color: #64748b;
+    }
+
+    .document-list-item.selected {
+      background: #263c60;
+      border-color: #3b82f6;
+    }
+
+    .document-list-item.completed {
+      border-left: 3px solid #22c55e;
+    }
+
+    .document-list-item.current {
+      border-left: 3px solid #3b82f6;
+    }
+
+    .document-list-item.locked {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    .document-number {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 25px;
+      height: 25px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: #344154;
+      font-size: 12px;
+    }
+
+    .document-item-title {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-size: 13px;
+    }
+
+    .document-item-status {
+      flex-shrink: 0;
+      font-size: 10px;
+      color: #aab8ca;
+    }
+
+    .document-empty {
+      padding: 15px;
+      color: #aab8ca;
+      font-size: 13px;
+    }
+
+    #documentContent {
+      grid-column: 2;
+      grid-row: 3 / 5;
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    /* Keep the small arrow visible when the document list is collapsed. */
+    #documentsPanel.hide-document-list {
+      grid-template-columns: 30px minmax(0, 1fr);
+    }
+
+    #documentsPanel.hide-document-list .document-list-heading-text,
+    #documentsPanel.hide-document-list #documentList {
+      display: none;
+    }
+
+    #documentsPanel.hide-document-list .document-list-header {
+      grid-column: 1;
+      grid-row: 3 / 5;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 8px 4px;
+      border-bottom: none;
+    }
+
+    #documentsPanel.hide-document-list #documentContent {
+      grid-column: 2;
+      grid-row: 3 / 5;
+    }
+
+    .document-html-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 600px;
+      border: 0;
+      background: #fff;
+    }
+
+    @media (max-width: 1100px) {
+      #documentCategories {
+        margin-left: 35px;
+      }
+    }
+
+    @media (max-width: 800px) {
+      #documentsPanel {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto auto minmax(180px, 35%) minmax(400px, 1fr);
+      }
+
+      .progress-actions {
+        flex-wrap: wrap;
+      }
+
+      #documentCategories {
+        margin-left: 0;
+        flex-basis: 100%;
+      }
+
+      .document-list-header {
+        grid-column: 1;
+        grid-row: 3;
+        border-right: none;
+      }
+
+      #documentList {
+        grid-column: 1;
+        grid-row: 4;
+        border-right: none;
+        border-bottom: 1px solid #344154;
+      }
+
+      #documentContent {
+        grid-column: 1;
+        grid-row: 5;
+      }
+
+      #documentsPanel.hide-document-list {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto auto minmax(400px, 1fr);
+      }
+
+      #documentsPanel.hide-document-list .document-list-header {
+        grid-column: 1;
+        grid-row: 3;
+        justify-content: flex-end;
+        padding: 4px 8px;
+      }
+
+      #documentsPanel.hide-document-list #documentContent {
+        grid-column: 1;
+        grid-row: 4;
+      }
+    }
+    .environment-heading .eyebrow {
+    font-family: "Courier New", monospace;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: #38bdf8;
+}
+  </style>
+</head>
+
+<body>
+  <header class="page-header" id="pageHeader">
+    <div class="topbar">
+      <a class="home-btn" href="/">Home</a>
+
+      <div class="brand">
+        <div class="brand-icon">A</div>
+        <div>
+          <h1>Ansible Lab</h1>
+          <p>Ansible automation</p>
+        </div>
+      </div>
+
+      <nav class="top-navigation" aria-label="Main navigation">
+        <button class="nav-item" id="documentsButton" type="button">
+          Documents
+        </button>
+      </nav>
+
+      <div class="host-info">
+        <span class="logged-in-user"
+              style="display: {{ 'inline' if session.get('user') else 'none' }}">
+          {{ session.get('user', '') }}
+        </span>
+
+        <div class="host-actions-right">
+          <span id="hostStatus" class="status-pill connected">Connected</span>
+          <a class="logout-btn"
+             href="/logout"
+             style="display: {{ 'inline-flex' if session.get('user') else 'none' }}">
+            Logout
+          </a>
+        </div>
+
+        <button id="refreshBtn"
+                class="icon-button"
+                type="button"
+                title="Refresh status">↻</button>
+      </div>
+    </div>
+
+    <div class="top-disclaimer">
+      <strong>DISCLAIMER</strong>
+      <span>
+        This lab provisions temporary Ansible controller and client containers
+        on the configured remote host. All lab resources are automatically
+        destroyed after one hour, and no data is retained on the server after
+        its destruction.
+      </span>
+    </div>
+  </header>
+
+  <section class="top-controls">
+    <div class="host-selector">
+      <strong class="controls-title">ANSIBLE HOSTS</strong>
+
+      <div class="host-selector-list">
+        <button class="host-item selected"
+                data-container="ansible-controller"
+                type="button">
+          <span class="host-dot"></span>
+          <span class="host-label">
+            <strong>Ansible Controller</strong>
+            <small id="controllerStatus">Not created</small>
+          </span>
+        </button>
+
+        <button class="host-item"
+                data-container="ansible-client"
+                type="button">
+          <span class="host-dot client-dot"></span>
+          <span class="host-label">
+            <strong>Ansible Client</strong>
+            <small id="clientStatus">Not created</small>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="cluster-controls">
+      <button id="createClusterBtn" class="button primary" type="button">
+        Create cluster
+      </button>
+      <button id="stopClusterBtn" class="button secondary" type="button">
+        Stop cluster
+      </button>
+      <button id="destroyClusterBtn" class="button danger" type="button">
+        Destroy cluster
+      </button>
+
+      <div class="timer-card">
+        <span>TIME REMAINING</span>
+        <strong id="clusterTimer">--:--:--</strong>
+      </div>
+    </div>
+  </section>
+
+  <section class="environment-heading">
+    <div>
+      <div class="eyebrow">ANSIBLE ENVIRONMENT</div>
+      <h2 id="activeHostTitle">Ansible Controller</h2>
+      <p id="activeHostSubtitle">Controller terminal</p>
+    </div>
+    <div class="host-actions"></div>
+  </section>
+
+  <main class="workspace" id="workspace">
+    <section class="terminal-section panel" id="terminalPanel">
+      <div class="section-heading">
+        <div>
+          <h3>Terminal</h3>
+          <p id="terminalDescription">Select a host to open its terminal</p>
+        </div>
+
+        <div class="panel-tools">
+          <span id="terminalState" class="terminal-state">Not connected</span>
+          <button id="terminalMaximizeBtn"
+                  class="panel-tool-button"
+                  type="button"
+                  title="Maximize terminal"
+                  aria-label="Maximize terminal">⛶</button>
+        </div>
+      </div>
+
+      <div id="terminal" class="terminal"></div>
+    </section>
+
+    <div id="horizontalSplitter"
+         class="horizontal-splitter"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Drag to resize terminal and documents"
+         tabindex="0"
+         title="Drag horizontally to resize panels">
+      <span></span>
+    </div>
+
+    <section id="documentsPanel" class="documents-panel panel">
+      <section class="progress-topbar"
+               id="progressPanel"
+               aria-label="Lab progress">
+
+        <div class="progress-topbar-heading">
+          <strong>Progress</strong>
+          <span id="progressPercent">0%</span>
+          <span id="progressCount">0 / 5 completed</span>
+        </div>
+
+        <div class="progress-track">
+          <div id="progressBar" class="progress-fill"></div>
+        </div>
+
+        <div class="progress-actions">
+          <button id="progressCheckBtn" class="button primary" type="button">
+            Mark complete
+          </button>
+
+          <button id="progressResetBtn" class="button secondary" type="button">
+            Reset
+          </button>
+
+          <div class="document-category-navigation" id="documentCategories">
+            <button class="document-category-button active"
+                    data-category="Beginner"
+                    type="button">
+              Beginner
+              <span class="category-count" id="beginnerCount">0/0</span>
+            </button>
+
+            <button class="document-category-button"
+                    data-category="Intermediate"
+                    type="button">
+              Intermediate
+              <span class="category-count" id="intermediateCount">0/0</span>
+            </button>
+
+            <button class="document-category-button"
+                    data-category="Advanced"
+                    type="button">
+              Advanced
+              <span class="category-count" id="advancedCount">0/0</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="progressMessage" class="progress-message"></div>
+      </section>
+
+      <div class="section-heading">
+        <div>
+          <h3>Documents</h3>
+        </div>
+
+        <div class="panel-tools">
+          <button id="documentMaximizeBtn"
+                  class="panel-tool-button"
+                  type="button"
+                  title="Maximize documents"
+                  aria-label="Maximize documents">⛶</button>
+        </div>
+      </div>
+
+      <div class="document-list-header">
+        <div class="document-list-heading-text">
+          <strong>Ansible instructions</strong>
+          <span>and command reference</span>
+        </div>
+        <button id="toggleDocumentListBtn"
+                class="document-pane-toggle"
+                type="button"
+                title="Hide document list"
+                aria-label="Hide document list"
+                aria-expanded="true">◀</button>
+      </div>
+
+      <div id="documentList" class="document-list">
+        <div class="document-empty">Loading documents...</div>
+      </div>
+
+      <div id="documentContent" class="document-content">
+        Loading Ansible documentation...
+      </div>
+    </section>
+  </main>
+
+  <div id="verticalSplitter"
+       class="vertical-splitter"
+       role="separator"
+       aria-orientation="horizontal"
+       aria-label="Drag to resize panel height"
+       tabindex="0"
+       title="Drag vertically to resize panel height">
+    <span></span>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.1/dist/socket.io.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+  <script src="{{ url_for('static', filename='ansible.js', v='5') }}"></script>
+
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      const documentsButton = document.getElementById("documentsButton");
+      const documentsPanel = document.getElementById("documentsPanel");
+
+      const toggleDocumentListBtn = document.getElementById("toggleDocumentListBtn");
+
+      toggleDocumentListBtn?.addEventListener("click", function () {
+        const isHidden = documentsPanel.classList.toggle("hide-document-list");
+        this.textContent = isHidden ? "▶" : "◀";
+        this.title = isHidden ? "Show document list" : "Hide document list";
+        this.setAttribute("aria-label", this.title);
+        this.setAttribute("aria-expanded", String(!isHidden));
+      });
+
+      documentsButton?.addEventListener("click", function () {
+        documentsPanel.scrollIntoView({
+          behavior: "smooth",
+          block: "start"
+        });
+
+        documentsPanel.classList.add("documents-highlight");
+
+        window.setTimeout(function () {
+          documentsPanel.classList.remove("documents-highlight");
+        }, 1200);
+      });
+    });
+  </script>
+</body>
+</html>
+
+

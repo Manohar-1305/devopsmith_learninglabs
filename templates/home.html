@@ -1,0 +1,1887 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Devops Learning Labs</title>
+
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='style.css') }}"
+    />
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='home.css') }}"
+    />
+    <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
+
+    <style>
+      .user-menu {
+        position: relative;
+        display: inline-block;
+        z-index: 1001;
+      }
+
+      .user-menu summary {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        background: #0f766e;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        font-size: 16px;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
+      }
+
+      .user-menu summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .user-dropdown {
+        position: absolute;
+        top: 52px;
+        right: 0;
+        min-width: 190px;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+        padding: 8px;
+        z-index: 1000;
+      }
+
+      .user-dropdown .dropdown-username {
+        display: block;
+        padding: 10px 12px;
+        font-weight: 700;
+        color: #1e293b;
+        overflow-wrap: anywhere;
+      }
+
+      .user-dropdown a {
+        display: block;
+        padding: 10px 12px;
+        border-radius: 6px;
+        color: #334155;
+        text-decoration: none;
+      }
+
+      .user-dropdown a:hover {
+        background: #f1f5f9;
+      }
+
+      .subscription-plans-tab {
+        border: 0;
+        border-radius: 7px;
+        padding: 11px 16px;
+        background: #f59e0b;
+        color: #000;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      .subscription-plans-tab:hover {
+        background: #d97706;
+        color: #000;
+      }
+
+      /* Navigation status */
+      .running-labs-nav {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 7px;
+        padding: 0;
+      }
+
+      .running-labs-label {
+        color: #64748b;
+        font-size: 12px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .running-lab-tab {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 11px;
+        border: 1px solid #a7f3d0;
+        border-radius: 20px;
+        background: #ecfdf5;
+        color: #065f46;
+        font-size: 12px;
+        font-weight: 700;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+
+      .running-lab-tab.visible {
+        display: inline-flex;
+      }
+
+      .running-lab-tab.starting {
+        background: #fffbeb;
+        border-color: #fcd34d;
+        color: #92400e;
+      }
+
+      .running-lab-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #10b981;
+        flex-shrink: 0;
+      }
+
+      .running-lab-tab.starting .running-lab-dot {
+        background: #f59e0b;
+        animation: runningLabPulse 1.2s infinite;
+      }
+
+      .running-lab-expiry,
+      .plan-expiry-time {
+        color: #dc2626 !important;
+        font-size: 11px;
+        font-weight: 800;
+        white-space: nowrap;
+        margin-left: 2px;
+      }
+
+      .plan-expiry {
+        display: none;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 7px 10px;
+        border: 1px solid #fecaca;
+        border-radius: 20px;
+        background: #fef2f2;
+        color: #991b1b;
+        font-size: 11px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .plan-expiry.visible {
+        display: inline-flex;
+      }
+
+      .active-plan-name {
+        color: #0f766e;
+        font-weight: 800;
+      }
+
+      @keyframes runningLabPulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.3;
+        }
+      }
+
+      .subscription-expiry-banner {
+        display: none;
+        margin: 16px 0;
+        padding: 12px 18px;
+        border-radius: 8px;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+
+      .subscription-expiry-banner.active {
+        display: block;
+        background: #ecfdf5;
+        border: 1px solid #a7f3d0;
+        color: #065f46;
+      }
+
+      .subscription-expiry-banner.warning {
+        display: block;
+        background: #fffbeb;
+        border: 1px solid #fcd34d;
+        color: #92400e;
+      }
+
+      .subscription-expiry-banner.expired {
+        display: block;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #991b1b;
+      }
+
+      .subscription-modal {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        background: rgba(15, 23, 42, 0.55);
+        align-items: center;
+        justify-content: center;
+        padding: 18px;
+      }
+
+      .subscription-modal.open {
+        display: flex;
+      }
+
+      .subscription-modal-content {
+        position: relative;
+        width: 100%;
+        max-width: 500px;
+        max-height: 90vh;
+        overflow-y: auto;
+        background: #fff;
+        border-radius: 14px;
+        padding: 26px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
+      }
+
+      .subscription-modal-content h2 {
+        margin: 0 0 8px;
+        color: #172554;
+      }
+
+      .subscription-modal-content > p {
+        margin: 0 0 20px;
+        color: #64748b;
+        font-size: 14px;
+      }
+
+      .modal-close {
+        position: absolute;
+        top: 12px;
+        right: 15px;
+        border: 0;
+        background: transparent;
+        color: #64748b;
+        font-size: 25px;
+        cursor: pointer;
+      }
+
+      .mobile-number-field {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        margin-bottom: 15px;
+      }
+
+      .mobile-number-field label {
+        display: block;
+        margin-bottom: 7px;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .mobile-number-field input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px 13px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        outline: none;
+        font-size: 14px;
+      }
+
+      .mobile-number-field input:focus {
+        border-color: #0f766e;
+      }
+
+      .trial-option {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px;
+        margin-bottom: 16px;
+        border: 1px solid #0f766e;
+        border-radius: 9px;
+        background: #ecfdf5;
+        color: #065f46;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .trial-option strong,
+      .trial-option span {
+        display: block;
+      }
+
+      .trial-option span {
+        margin-top: 4px;
+        font-size: 12px;
+      }
+
+      .trial-option:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .subscription-scope {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-bottom: 15px;
+      }
+
+      .scope-option {
+        padding: 13px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 9px;
+        background: #fff;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      .scope-option.active {
+        border-color: #0f766e;
+        background: #ecfdf5;
+        color: #065f46;
+      }
+
+      .individual-lab-selector {
+        display: none;
+        margin-bottom: 15px;
+      }
+
+      .individual-lab-selector.visible {
+        display: block;
+      }
+
+      .individual-lab-selector label {
+        display: block;
+        margin-bottom: 7px;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .individual-lab-selector select {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px 13px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #fff;
+        color: #1e293b;
+        font-size: 14px;
+      }
+
+      .plan-list {
+        display: grid;
+        gap: 10px;
+      }
+
+      .plan-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        padding: 13px 15px;
+        border: 1px solid #e2e8f0;
+        border-radius: 9px;
+        background: #fff;
+        color: #1e293b;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .plan-option:hover {
+        border-color: #0f766e;
+        background: #f8fafc;
+      }
+
+      .plan-option strong {
+        color: #0f766e;
+        font-size: 16px;
+      }
+
+      .plan-option-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .plan-option small {
+        color: #64748b;
+        font-size: 11px;
+      }
+
+      .plan-option .plan-saving {
+        color: #047857;
+        font-weight: 700;
+      }
+
+      .trial-info-message {
+        margin: 0 0 15px;
+        padding: 10px 12px;
+        border: 1px solid #a7f3d0;
+        border-radius: 8px;
+        background: #ecfdf5;
+        color: #065f46;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .plan-option:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+
+      .promo-code-field {
+        margin: 0 0 14px;
+      }
+
+      .promo-code-field label {
+        display: block;
+        margin-bottom: 7px;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .promo-code-field input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 11px 13px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        font-size: 14px;
+        text-transform: uppercase;
+      }
+
+      .promo-code-info {
+        margin: 0 0 15px;
+        padding: 11px 13px;
+        border: 1px solid #bfdbfe;
+        border-radius: 8px;
+        background: #eff6ff;
+        color: #1e40af;
+        font-size: 12px;
+        line-height: 1.6;
+      }
+
+      .promo-code-info strong {
+        color: #1d4ed8;
+      }
+
+      .subscription-message {
+        min-height: 20px;
+        margin-top: 14px;
+        color: #b91c1c;
+        font-size: 13px;
+      }
+
+      /* Home banner popup */
+      .home-banner-modal {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 3000;
+        background: rgba(15, 23, 42, 0.75);
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+
+      .home-banner-modal.open {
+        display: flex;
+      }
+
+      .home-banner-content {
+        position: relative;
+        width: 100%;
+        max-width: 850px;
+        max-height: 90vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .home-banner-content img {
+        display: block;
+        max-width: 100%;
+        max-height: 85vh;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        border-radius: 12px;
+      }
+
+      .home-banner-close {
+        position: absolute;
+        top: -14px;
+        right: -14px;
+        width: 36px;
+        height: 36px;
+        border: 0;
+        border-radius: 50%;
+        background: #fff;
+        color: #1e293b;
+        font-size: 25px;
+        line-height: 1;
+        cursor: pointer;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+      }
+
+      /* Brand typography */
+      .home-brand strong {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 36px;
+        font-weight: 900;
+        line-height: 1;
+        letter-spacing: -0.8px;
+        gap: 10px;
+      }
+
+      .home-brand strong span {
+        font-weight: 900;
+      }
+
+      @media (max-width: 600px) {
+        .home-banner-modal {
+          padding: 14px;
+        }
+
+        .home-banner-content img {
+          max-height: 80vh;
+        }
+
+        .home-banner-close {
+          top: -12px;
+          right: -8px;
+        }
+
+        .running-labs-nav {
+          width: 100%;
+          order: 3;
+        }
+
+        .home-brand strong {
+          font-size: 29px;
+          letter-spacing: -0.5px;
+        }
+
+        .subscription-scope {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <main class="labs-page">
+      <nav class="home-nav">
+        <a href="/" class="home-brand" aria-label="Learning Labs home">
+          <strong id="homeBrand">
+            <span style="color: #3e2723;">Devops</span>
+            <span style="color: #d98324;">Smith</span>
+          </strong>
+        </a>
+
+        <div class="nav-actions">
+          {% if session.get('is_admin') %}
+          <a class="nav-link" href="/admin">Admin</a>
+          {% endif %}
+
+          <a
+            class="nav-link"
+            href="/new-account"
+            target="_blank"
+            rel="noopener"
+          >
+            Add account
+          </a>
+
+          {% if session.get('user') or session.get('username') %} {% set
+          username = session.get('username') or session.get('user') %}
+
+          <div class="plan-expiry" id="planExpiry">
+            <span>Plan:</span>
+            <span class="active-plan-name" id="activePlanName">Loading...</span>
+            <span>| Plan expiry:</span>
+            <span class="plan-expiry-time" id="planExpiryTime"></span>
+          </div>
+
+          <div class="running-labs-nav" id="runningLabsNav">
+            <span class="running-labs-label">Running Labs:</span>
+
+            <a class="running-lab-tab" id="runningLabLink" href="#">
+              <span class="running-lab-dot"></span>
+              <span id="runningLabName"></span>
+              <span class="running-lab-expiry" id="runningLabExpiry"></span>
+            </a>
+          </div>
+
+          <button
+            class="subscription-plans-tab"
+            type="button"
+            onclick="openSubscriptionPlans()"
+          >
+            Subscription Plans
+          </button>
+
+          <details class="user-menu">
+            <summary aria-label="Open user menu">
+              {{ username[0]|upper }}
+            </summary>
+
+            <div class="user-dropdown">
+              <span class="dropdown-username">{{ username }}</span>
+              <a href="/contribute">Contribute</a>
+              <a href="/suggest-lab">Suggest a Lab</a>
+              <a
+                href="/logout"
+                onclick="sessionStorage.removeItem('learningLabsBannerShown')"
+                >Logout</a
+              >
+            </div>
+          </details>
+          {% else %}
+          <a class="contribute-btn" href="/contribute">Contribute</a>
+          <a class="login-btn" href="/login">Login</a>
+          {% endif %}
+        </div>
+      </nav>
+
+      {% if session.get('user') or session.get('username') %}
+      <div
+        id="subscriptionExpiryBanner"
+        class="subscription-expiry-banner"
+        role="status"
+        aria-live="polite"
+      ></div>
+      {% endif %}
+
+      <section class="hero-section">
+        <div class="hero-content">
+          <span class="hero-label">PRACTICAL LEARNING ENVIRONMENTS</span>
+
+          <h1>
+            Learn by doing.<br />
+            <span>Build real skills.</span>
+          </h1>
+
+          <p>
+            Explore Ansible, Jenkins and Bash through hands-on labs. Work with
+            real commands, practise automation and build confidence using the
+            tools you'll encounter in real technical environments.
+          </p>
+
+          <div class="hero-tags">
+            <span>Linux</span>
+            <span>Automation</span>
+            <span>DevOps</span>
+            <span>Hands-on practice</span>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="terminal-card">
+            <div class="terminal-top">
+              <div class="terminal-dots">
+                <i></i>
+                <i></i>
+                <i></i>
+              </div>
+              <span>learning-labs — terminal</span>
+            </div>
+
+            <div class="terminal-body">
+              <p><span class="terminal-prompt">$</span> ansible --version</p>
+              <p class="terminal-result">ansible [core 2.16.3]</p>
+
+              <br />
+
+              <p>
+                <span class="terminal-prompt">$</span> systemctl status jenkins
+              </p>
+              <p class="terminal-success">Active: active (running)</p>
+
+              <br />
+
+              <p><span class="terminal-prompt">$</span> bash deploy.sh</p>
+              <p class="terminal-success">Deployment completed successfully.</p>
+
+              <br />
+
+              <p>
+                <span class="terminal-prompt">$</span>
+                <span class="terminal-cursor">_</span>
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="labs-section">
+        <div class="section-heading">
+          <span class="section-label">CHOOSE YOUR ENVIRONMENT</span>
+          <h2>Explore the labs</h2>
+          <p>Select a lab and start practising.</p>
+        </div>
+
+        <section class="labs-grid">
+          {% for slug, lab in labs.items() %}
+<a
+  class="lab-card {% if slug == 'ansible' %}lab-ansible{% elif slug == 'jenkins' %}lab-jenkins{% else %}lab-shell-scripting{% endif %}"
+  href="{% if slug == 'shell_scripting' %}/shell-scripting{% else %}/{{ slug }}{% endif %}"
+  data-lab="{{ slug }}"
+  onclick="return handleLabCardClick(event, this)"
+>
+            <div class="lab-card-top">
+              <div class="lab-icon" aria-hidden="true">
+                {% if slug == "ansible" %} A {% elif slug == "jenkins" %} J {% elif slug == "shell_scripting" %} S {% else %} B {% endif %}
+              </div>
+
+              <div class="lab-image">
+                {% if slug == "ansible" %}
+                <img
+                  src="{{ url_for('static', filename='images/ansible.png') }}"
+                  alt="Ansible"
+                />
+                {% elif slug == "jenkins" %}
+                <img
+                  src="{{ url_for('static', filename='images/jenkins.png') }}"
+                  alt="Jenkins"
+                />
+                {% elif slug == "shell_scripting" %}
+                <img
+                  src="{{ url_for('static', filename='images/bash.png') }}"
+                  alt="Shell Scripting"
+                />
+                {% else %}
+                <img
+                  src="{{ url_for('static', filename='images/linux.png') }}"
+                  alt="Linux"
+                />
+                {% endif %}
+              </div>
+
+              <span class="lab-number">
+                {% if loop.index < 10 %}0{% endif %}{{ loop.index }}
+              </span>
+            </div>
+
+            <div class="lab-card-content">
+              <h3>
+                {% if slug == "ansible" %} Ansible Lab {% elif slug == "jenkins"
+                %} Jenkins Lab {% elif slug == "shell_scripting" %} Shell Scripting Lab {% else %} {{
+                lab.title }} {% endif %}
+              </h3>
+
+              {% if slug == "ansible" %}
+              <p>
+                Get an Ansible controller and client with SSH already connected.
+                Write and run playbooks, automate tasks, and create your own
+                custom Ansible modules.
+              </p>
+              {% elif slug == "jenkins" %}
+              <p>
+                Get your own Jenkins server ready to use. Practise creating jobs
+                and pipelines, configure build steps, and automate CI/CD
+                workflows.
+              </p>
+              {% elif slug == "shell_scripting" %}
+              <p>
+                Get a dedicated Linux environment to practise Bash commands.
+                Write shell scripts, automate repetitive tasks, and build your
+                own command-line utilities.
+              </p>
+              {% elif slug == "linux" %}
+              <p>
+                Get a dedicated Linux environment to practise real-world
+                administration. Work with users, permissions, files, processes,
+                services, networking, and system commands.
+              </p>
+              {% else %}
+              <p>{{ lab.description }}</p>
+              {% endif %}
+            </div>
+
+            <div class="lab-card-footer">
+              <span>Start practising</span>
+              <span class="lab-arrow" aria-hidden="true">→</span>
+            </div>
+          </a>
+          {% endfor %}
+        </section>
+      </section>
+
+      <footer class="home-footer">
+        <span>Learning Labs</span>
+        <span>Learn · Practice · Improve</span>
+      </footer>
+    </main>
+
+    {% if session.get('user') or session.get('username') %}
+
+    <div
+      class="home-banner-modal"
+      id="homeBannerModal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Learning Labs announcement"
+    >
+      <div class="home-banner-content">
+        <button
+          class="home-banner-close"
+          type="button"
+          onclick="closeHomeBanner()"
+          aria-label="Close banner"
+        >
+          &times;
+        </button>
+
+        <img
+          src="{{ url_for('static', filename='images/learning-labs-banner.png') }}"
+          alt="Learning Labs banner"
+        />
+      </div>
+    </div>
+
+    <div
+      class="subscription-modal"
+      id="subscriptionModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="subscriptionModalTitle"
+    >
+      <div class="subscription-modal-content">
+        <button
+          class="modal-close"
+          type="button"
+          onclick="closeSubscriptionPlans()"
+          aria-label="Close"
+        >
+          &times;
+        </button>
+
+        <h2 id="subscriptionModalTitle">Subscription Plans</h2>
+        <p id="subscriptionDescription">
+          Choose an individual lab or get access to all four labs.
+        </p>
+
+        <div class="subscription-scope">
+          <button
+            type="button"
+            class="scope-option active"
+            id="individualScopeButton"
+            onclick="selectSubscriptionScope('individual')"
+          >
+            Individual Lab
+          </button>
+
+          <button
+            type="button"
+            class="scope-option"
+            id="allLabsScopeButton"
+            onclick="selectSubscriptionScope('all')"
+          >
+            All 4 Labs
+          </button>
+        </div>
+
+        <div class="trial-info-message">
+          You can access all 4 labs with our 1-day free trial plan.
+        </div>
+
+        <div class="individual-lab-selector" id="individualLabSelector">
+          <label for="subscriptionLab">Select lab</label>
+          <select id="subscriptionLab" onchange="updateSubscriptionPlans()">
+            <option value="ansible">Ansible</option>
+            <option value="jenkins">Jenkins</option>
+            <option value="shell_scripting">Shell Scripting</option>
+            <option value="linux">Linux</option>
+          </select>
+        </div>
+
+        <div class="mobile-number-field">
+          <label for="subscriptionPhone">Indian mobile number</label>
+          <input
+            type="tel"
+            id="subscriptionPhone"
+            inputmode="numeric"
+            maxlength="10"
+            placeholder="Enter 10-digit mobile number"
+            autocomplete="tel-national"
+          />
+        </div>
+
+        <button
+          type="button"
+          class="trial-option"
+          id="freeTrialButton"
+          onclick="startFreeTrial()"
+        >
+          <span>
+            <strong>1 Day Free Trial</strong>
+            <span>Get 24-hour access to all labs</span>
+          </span>
+          <strong>FREE</strong>
+        </button>
+
+        <div class="promo-code-info">
+          <strong>MONTHLY30</strong> — Get 30% off the 30-day plan.<br />
+          <strong>ANNUAL50</strong> — Get 50% off the annual plan.
+        </div>
+
+        <div class="promo-code-field">
+          <label for="subscriptionPromoCode">Promo code</label>
+          <input
+            type="text"
+            id="subscriptionPromoCode"
+            maxlength="30"
+            placeholder="Enter promo code"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="plan-list" id="subscriptionPlanList">
+          <button class="plan-option" type="button" onclick="purchasePlan(3)">
+            <span>3 Days</span>
+            <strong>₹49</strong>
+          </button>
+
+          <button class="plan-option" type="button" onclick="purchasePlan(7)">
+            <span>7 Days</span>
+            <strong>₹99</strong>
+          </button>
+
+          <button class="plan-option" type="button" onclick="purchasePlan(15)">
+            <span>15 Days</span>
+            <strong>₹179</strong>
+          </button>
+
+          <button class="plan-option" type="button" onclick="purchasePlan(30)">
+            <span>30 Days</span>
+            <strong>₹299</strong>
+          </button>
+
+          <button class="plan-option" type="button" onclick="purchasePlan(365)">
+            <span>1 Year</span>
+            <strong>₹1,999</strong>
+          </button>
+        </div>
+
+        <div id="subscriptionMessage" class="subscription-message"></div>
+      </div>
+    </div>
+
+    <script>
+      let subscriptionStatus = null;
+      let paymentInProgress = false;
+      let planExpiryTimestamp = null;
+      let labExpiryTimestamp = null;
+      let activeLabSlug = null;
+
+      let selectedSubscriptionScope = "individual";
+      let selectedSubscriptionLab = "ansible";
+
+      const runningLabEndpoints = {
+        ansible: "/api/ansible/status",
+        jenkins: "/api/jenkins/status",
+        shell_scripting: "Shell Scripting",
+        linux: "/api/linux/status",
+        rhcsa: "/api/rhcsa/status",
+      };
+
+      const runningLabNames = {
+        ansible: "Ansible",
+        jenkins: "Jenkins",
+        shell_scripting: "/api/shell_scripting/status",
+        linux: "Linux",
+      };
+
+      const individualPlanPrices = {
+        3: 49,
+        7: 99,
+        15: 179,
+        30: 299,
+        365: 1999,
+      };
+
+      const allLabsPlanPrices = {
+        3: 99,
+        7: 149,
+        15: 249,
+        30: 399,
+        365: 2999,
+      };
+
+      function getTimestamp(value) {
+        if (!value) return null;
+
+        const timestamp = new Date(value).getTime();
+
+        return Number.isFinite(timestamp) ? timestamp : null;
+      }
+
+      function formatRemainingTime(expiryTimestamp) {
+        if (!expiryTimestamp) return "";
+
+        const remainingSeconds = Math.max(
+          0,
+          Math.floor((expiryTimestamp - Date.now()) / 1000),
+        );
+
+        if (remainingSeconds <= 0) return "Expired";
+
+        const days = Math.floor(remainingSeconds / 86400);
+        const hours = Math.floor((remainingSeconds % 86400) / 3600);
+        const minutes = Math.floor((remainingSeconds % 3600) / 60);
+
+        if (days > 0) return `${days}d ${hours}h left`;
+        if (hours > 0) return `${hours}h ${minutes}m left`;
+
+        return `${minutes}m left`;
+      }
+
+      function getLabExpiryTimestamp(status) {
+        const expiryFields = [
+          status.lab_expires_at,
+          status.expires_at,
+          status.expiry_at,
+          status.expires_on,
+        ];
+
+        for (const value of expiryFields) {
+          const timestamp = getTimestamp(value);
+          if (timestamp) return timestamp;
+        }
+
+        return null;
+      }
+
+      function getPlanName(data) {
+        if (data.trial_active === true) {
+          return "Free";
+        }
+
+        const directPlanFields = [
+          data.plan_name,
+          data.selected_plan,
+          data.current_plan,
+          data.active_plan,
+          data.subscription_plan,
+          data.plan,
+        ];
+
+        for (const value of directPlanFields) {
+          if (typeof value === "string" && value.trim()) {
+            return value.trim();
+          }
+
+          if (value && typeof value === "object") {
+            const nestedName =
+              value.name ||
+              value.plan_name ||
+              value.display_name ||
+              value.title;
+
+            if (typeof nestedName === "string" && nestedName.trim()) {
+              return nestedName.trim();
+            }
+          }
+        }
+
+        const subscriptionObjects = [
+          data.subscription,
+          data.active_subscription,
+          data.current_subscription,
+        ];
+
+        for (const subscription of subscriptionObjects) {
+          if (!subscription || typeof subscription !== "object") continue;
+
+          const name =
+            subscription.plan_name ||
+            subscription.name ||
+            subscription.display_name ||
+            subscription.title ||
+            subscription.plan;
+
+          if (typeof name === "string" && name.trim()) {
+            return name.trim();
+          }
+
+          if (name && typeof name === "object") {
+            const nestedName =
+              name.name || name.plan_name || name.display_name || name.title;
+
+            if (typeof nestedName === "string" && nestedName.trim()) {
+              return nestedName.trim();
+            }
+          }
+        }
+
+        const labs = data.labs || {};
+        const activeLabPlans = Object.values(labs)
+          .filter(
+            (lab) =>
+              lab &&
+              lab.has_access === true &&
+              lab.access_type === "subscription",
+          )
+          .map(
+            (lab) =>
+              lab.plan_name || lab.subscription_plan || lab.plan || lab.name,
+          )
+          .filter((value) => typeof value === "string" && value.trim());
+
+        const uniquePlans = [...new Set(activeLabPlans)];
+
+        if (uniquePlans.length === 1) {
+          return uniquePlans[0].trim();
+        }
+
+        if (uniquePlans.length > 1) {
+          return "Multiple active plans";
+        }
+
+        if (data.trial_used === true && data.trial_active !== true) {
+          return "Free trial expired";
+        }
+
+        const hasPaidAccess = Object.values(labs).some(
+          (lab) =>
+            lab &&
+            lab.has_access === true &&
+            lab.access_type === "subscription",
+        );
+
+        if (hasPaidAccess) {
+          return "Active paid plan";
+        }
+
+        return "No active plan";
+      }
+
+      function updateRunningLabDisplay(slug, status) {
+        const link = document.getElementById("runningLabLink");
+        const name = document.getElementById("runningLabName");
+        const expiry = document.getElementById("runningLabExpiry");
+
+        if (!link || !name || !expiry) return;
+
+        link.classList.remove("visible", "starting");
+
+        if (!status || status.success !== true) return;
+
+        if (status.running === true) {
+          activeLabSlug = slug;
+          labExpiryTimestamp = getLabExpiryTimestamp(status);
+
+          name.textContent = runningLabNames[slug];
+          link.href = slug === "shell_scripting" ? "/shell-scripting" : `/${slug}`;
+          link.title = `${runningLabNames[slug]} lab is running`;
+          link.classList.add("visible");
+
+          updateNavigationCountdowns();
+          return;
+        }
+
+        if (status.creating === true || status.setting_up === true) {
+          activeLabSlug = slug;
+          labExpiryTimestamp = null;
+
+          name.textContent = runningLabNames[slug];
+          expiry.textContent = "";
+          link.href = slug === "shell_scripting" ? "/shell-scripting" : `/${slug}`;
+          link.classList.add("visible", "starting");
+          link.title = `${runningLabNames[slug]} lab is starting`;
+        }
+      }
+
+      async function loadRunningLabs() {
+        const results = await Promise.all(
+          Object.entries(runningLabEndpoints).map(async ([slug, endpoint]) => {
+            try {
+              const response = await fetch(endpoint, {
+                credentials: "same-origin",
+                cache: "no-store",
+              });
+
+              if (!response.ok) return [slug, null];
+
+              return [slug, await response.json()];
+            } catch (error) {
+              return [slug, null];
+            }
+          }),
+        );
+
+        const runningLab = results.find(
+          ([, status]) =>
+            status && status.success === true && status.running === true,
+        );
+
+        const startingLab = results.find(
+          ([, status]) =>
+            status &&
+            status.success === true &&
+            (status.creating === true || status.setting_up === true),
+        );
+
+        if (runningLab) {
+          updateRunningLabDisplay(runningLab[0], runningLab[1]);
+          return;
+        }
+
+        if (startingLab) {
+          updateRunningLabDisplay(startingLab[0], startingLab[1]);
+          return;
+        }
+
+        const link = document.getElementById("runningLabLink");
+
+        if (link) {
+          link.classList.remove("visible", "starting");
+        }
+
+        activeLabSlug = null;
+        labExpiryTimestamp = null;
+
+        const expiry = document.getElementById("runningLabExpiry");
+        if (expiry) expiry.textContent = "";
+      }
+
+      function updateNavigationCountdowns() {
+        const planElement = document.getElementById("planExpiry");
+        const planTimeElement = document.getElementById("planExpiryTime");
+        const labTimeElement = document.getElementById("runningLabExpiry");
+
+        if (planElement && planTimeElement) {
+          if (planExpiryTimestamp) {
+            planElement.classList.add("visible");
+            planTimeElement.textContent =
+              formatRemainingTime(planExpiryTimestamp);
+          } else {
+            planElement.classList.remove("visible");
+            planTimeElement.textContent = "";
+          }
+        }
+
+        if (labTimeElement) {
+          labTimeElement.textContent = labExpiryTimestamp
+            ? formatRemainingTime(labExpiryTimestamp)
+            : "";
+        }
+      }
+
+      function updatePlanExpiry(data) {
+        if (data.trial_active === true && data.trial_expires_at) {
+          planExpiryTimestamp = getTimestamp(data.trial_expires_at);
+        } else {
+          const labs = data.labs || {};
+
+          const expiries = Object.values(labs)
+            .filter(
+              (lab) =>
+                lab.has_access === true &&
+                lab.access_type === "subscription" &&
+                lab.expires_at,
+            )
+            .map((lab) => getTimestamp(lab.expires_at))
+            .filter(Boolean);
+
+          planExpiryTimestamp = expiries.length ? Math.max(...expiries) : null;
+        }
+
+        const planNameElement = document.getElementById("activePlanName");
+
+        if (planNameElement) {
+          planNameElement.textContent = getPlanName(data);
+        }
+
+        updateNavigationCountdowns();
+      }
+
+      function openHomeBanner() {
+        const banner = document.getElementById("homeBannerModal");
+
+        if (!banner) return;
+
+        if (sessionStorage.getItem("learningLabsBannerShown") === "true") {
+          return;
+        }
+
+        sessionStorage.setItem("learningLabsBannerShown", "true");
+        banner.classList.add("open");
+      }
+
+      function closeHomeBanner() {
+        const banner = document.getElementById("homeBannerModal");
+
+        if (banner) {
+          banner.classList.remove("open");
+        }
+      }
+
+      function selectSubscriptionScope(scope) {
+        if (scope !== "individual" && scope !== "all") return;
+
+        selectedSubscriptionScope = scope;
+
+        document
+          .getElementById("individualScopeButton")
+          .classList.toggle("active", scope === "individual");
+
+        document
+          .getElementById("allLabsScopeButton")
+          .classList.toggle("active", scope === "all");
+
+        document
+          .getElementById("individualLabSelector")
+          .classList.toggle("visible", scope === "individual");
+
+        // Free trial is available only with the All 4 Labs option.
+        const trialButton = document.getElementById("freeTrialButton");
+        trialButton.style.display = scope === "all" ? "flex" : "none";
+
+        updateSubscriptionPlans();
+      }
+
+      function updateSubscriptionPlans() {
+        const planList = document.getElementById("subscriptionPlanList");
+        const description = document.getElementById(
+          "subscriptionDescription",
+        );
+
+        if (!planList) return;
+
+        const prices =
+          selectedSubscriptionScope === "individual"
+            ? individualPlanPrices
+            : allLabsPlanPrices;
+
+        if (selectedSubscriptionScope === "individual") {
+          selectedSubscriptionLab = document.getElementById(
+            "subscriptionLab",
+          ).value;
+
+          const labName =
+            runningLabNames[selectedSubscriptionLab] || "Selected";
+
+          description.textContent =
+            `Choose a subscription plan for your ${labName} Lab.`;
+        } else {
+          description.textContent =
+            "Choose a subscription plan to access all four Learning Labs.";
+        }
+
+        const plans = [
+          { days: 3, label: "3 Days" },
+          { days: 7, label: "7 Days" },
+          { days: 15, label: "15 Days" },
+          { days: 30, label: "30 Days" },
+          { days: 365, label: "1 Year" },
+        ];
+
+        const individualMonthlyTotal = individualPlanPrices[30] * 12;
+        const individualAnnualSavings =
+          individualMonthlyTotal - individualPlanPrices[365];
+        const individualAnnualSavingsPercent = Math.round(
+          (individualAnnualSavings / individualMonthlyTotal) * 100,
+        );
+
+        const allLabsMonthlyTotal = allLabsPlanPrices[30] * 12;
+        const allLabsAnnualSavings =
+          allLabsMonthlyTotal - allLabsPlanPrices[365];
+        const allLabsAnnualSavingsPercent = Math.round(
+          (allLabsAnnualSavings / allLabsMonthlyTotal) * 100,
+        );
+
+        planList.innerHTML = plans
+          .map((plan) => {
+            let savings = "";
+            let highlight = "";
+
+            if (
+              selectedSubscriptionScope === "individual" &&
+              plan.days === 365
+            ) {
+              savings = `<small class="plan-saving">Save ₹${individualAnnualSavings.toLocaleString("en-IN")} (${individualAnnualSavingsPercent}%) compared with 12 monthly plans</small>`;
+              highlight = '<small>Best value</small>';
+            }
+
+            if (selectedSubscriptionScope === "all") {
+              const individualTotal = individualPlanPrices[plan.days] * 4;
+              const bundleSavings =
+                individualTotal - allLabsPlanPrices[plan.days];
+              const bundleSavingsPercent = Math.round(
+                (bundleSavings / individualTotal) * 100,
+              );
+
+              if (bundleSavings > 0) {
+                savings = `<small class="plan-saving">Save ₹${bundleSavings.toLocaleString("en-IN")} (${bundleSavingsPercent}%) compared with 4 individual labs</small>`;
+              }
+
+              if (plan.days === 365) {
+                highlight = '<small>Best value</small>';
+                savings += `<small class="plan-saving">Save ₹${allLabsAnnualSavings.toLocaleString("en-IN")} (${allLabsAnnualSavingsPercent}%) compared with 12 monthly plans</small>`;
+              }
+            }
+
+            return `
+              <button
+                class="plan-option"
+                type="button"
+                onclick="purchasePlan(${plan.days})"
+              >
+                <span class="plan-option-copy">
+                  <span>${plan.label}</span>
+                  ${highlight}
+                  ${savings}
+                </span>
+                <strong>₹${prices[plan.days].toLocaleString("en-IN")}</strong>
+              </button>
+            `;
+          })
+          .join("");
+      }
+
+      function openSubscriptionPlans(lab = null) {
+        document.getElementById("subscriptionMessage").textContent = "";
+
+        if (lab && runningLabNames[lab]) {
+          selectedSubscriptionLab = lab;
+          document.getElementById("subscriptionLab").value = lab;
+          selectSubscriptionScope("individual");
+        } else {
+          selectSubscriptionScope(selectedSubscriptionScope);
+        }
+
+        const trialButton = document.getElementById("freeTrialButton");
+
+        if (subscriptionStatus && subscriptionStatus.trial_used) {
+          trialButton.disabled = true;
+          trialButton.querySelector("span span").textContent =
+            "Your 1-day free trial has already been used";
+        } else {
+          trialButton.disabled = false;
+          trialButton.querySelector("span span").textContent =
+            "Get 24-hour access to all labs";
+        }
+
+        document.getElementById("subscriptionModal").classList.add("open");
+      }
+
+      function closeSubscriptionPlans() {
+        document.getElementById("subscriptionModal").classList.remove("open");
+      }
+
+      function showSubscriptionMessage(message) {
+        document.getElementById("subscriptionMessage").textContent = message;
+      }
+
+      function getMobileNumber() {
+        const phone = document.getElementById("subscriptionPhone").value.trim();
+
+        if (!/^[6-9][0-9]{9}$/.test(phone)) {
+          showSubscriptionMessage(
+            "A valid 10-digit Indian mobile number is required.",
+          );
+          document.getElementById("subscriptionPhone").focus();
+          return null;
+        }
+
+        return phone;
+      }
+
+      async function startFreeTrial() {
+        // Prevent the individual-lab selection from starting a free trial.
+        if (selectedSubscriptionScope !== "all") {
+          return;
+        }
+
+        const button = document.getElementById("freeTrialButton");
+
+        if (button.disabled) return;
+
+        button.disabled = true;
+        showSubscriptionMessage("Activating your 1-day free trial...");
+
+        try {
+          const response = await fetch("/subscriptions/trial/start", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({}),
+          });
+
+          const data = await response.json();
+
+          if (!response.ok || data.success === false) {
+            throw new Error(
+              data.message || data.error || "Unable to activate free trial.",
+            );
+          }
+
+          closeSubscriptionPlans();
+          await loadSubscriptionStatus();
+        } catch (error) {
+          showSubscriptionMessage(error.message);
+          button.disabled = false;
+        }
+      }
+
+      async function purchasePlan(planDays) {
+        if (paymentInProgress) return;
+
+        const phone = getMobileNumber();
+        if (!phone) return;
+
+        const selectedPrices =
+          selectedSubscriptionScope === "individual"
+            ? individualPlanPrices
+            : allLabsPlanPrices;
+
+        if (!Object.prototype.hasOwnProperty.call(selectedPrices, planDays)) {
+          showSubscriptionMessage("Invalid subscription plan.");
+          return;
+        }
+
+        paymentInProgress = true;
+
+        document.querySelectorAll(".plan-option").forEach((button) => {
+          button.disabled = true;
+        });
+
+        showSubscriptionMessage("Creating your payment order...");
+
+        try {
+          const paymentRequest = {
+            plan_days: Number(planDays),
+            phone: phone,
+            scope: selectedSubscriptionScope,
+            promo_code: document
+              .getElementById("subscriptionPromoCode")
+              .value.trim()
+              .toUpperCase(),
+          };
+
+          if (selectedSubscriptionScope === "individual") {
+            paymentRequest.lab = document.getElementById(
+              "subscriptionLab",
+            ).value;
+          }
+
+          const response = await fetch("/subscriptions/payment/create", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(paymentRequest),
+          });
+
+          const data = await response.json();
+
+          if (!response.ok || data.success !== true) {
+            throw new Error(
+              data.message || data.error || "Unable to create payment order.",
+            );
+          }
+
+          if (data.free_access === true) {
+            showSubscriptionMessage(data.message || "30-day free access activated.");
+            closeSubscriptionPlans();
+            await loadSubscriptionStatus();
+            return;
+          }
+
+          if (!data.payment_session_id) {
+            throw new Error(
+              data.message || data.error || "Unable to create payment order.",
+            );
+          }
+
+          const cashfree = Cashfree({
+            mode:
+              data.cashfree_environment === "production"
+                ? "production"
+                : "sandbox",
+          });
+
+          showSubscriptionMessage("Redirecting to Cashfree...");
+
+          await cashfree.checkout({
+            paymentSessionId: data.payment_session_id,
+            redirectTarget: "_self",
+          });
+        } catch (error) {
+          showSubscriptionMessage(error.message);
+
+          document.querySelectorAll(".plan-option").forEach((button) => {
+            button.disabled = false;
+          });
+        } finally {
+          paymentInProgress = false;
+        }
+      }
+
+      function formatExpiry(value) {
+        if (!value) return "";
+
+        const date = new Date(value);
+
+        if (Number.isNaN(date.getTime())) {
+          return value;
+        }
+
+        return date.toLocaleString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+
+      async function loadSubscriptionStatus() {
+        const banner = document.getElementById("subscriptionExpiryBanner");
+
+        try {
+          const response = await fetch("/subscriptions/status", {
+            credentials: "same-origin",
+            cache: "no-store",
+          });
+
+          if (!response.ok) return;
+
+          const data = await response.json();
+          subscriptionStatus = data;
+
+          updatePlanExpiry(data);
+
+          const trialActive = data.trial_active === true;
+          const trialExpiry = data.trial_expires_at;
+
+          const labs = data.labs || {};
+          const paidLabSubscriptions = Object.entries(labs).filter(
+            ([, lab]) =>
+              lab.access_type === "subscription" && lab.has_access === true,
+          );
+
+          const hasAnyLabAccess = Object.values(labs).some(
+            (lab) => lab.has_access === true,
+          );
+
+          if (!banner) return;
+
+          banner.className = "subscription-expiry-banner";
+
+          if (trialActive) {
+            banner.classList.add("warning");
+
+            if (trialExpiry) {
+              banner.textContent =
+                "Your 1-day free plan for all Learning Labs is active and will expire on " +
+                formatExpiry(trialExpiry) +
+                ". Upgrade to a paid plan to continue using all labs.";
+            } else {
+              banner.textContent =
+                "Your 1-day free plan for all Learning Labs is active. Upgrade to a paid plan before it expires to continue using all labs.";
+            }
+
+            return;
+          }
+
+          if (paidLabSubscriptions.length > 0) {
+            const paidExpiries = paidLabSubscriptions
+              .map(([slug, lab]) => ({
+                name: slug.charAt(0).toUpperCase() + slug.slice(1),
+                expiry: lab.expires_at,
+              }))
+              .filter((item) => item.expiry);
+
+            banner.classList.add("active");
+
+            if (paidExpiries.length > 0) {
+              const uniqueExpiries = [
+                ...new Set(paidExpiries.map((item) => item.expiry)),
+              ];
+
+              if (uniqueExpiries.length === 1) {
+                banner.textContent =
+                  "Your " +
+                  getPlanName(data) +
+                  " plan for Learning Labs is active and expires on " +
+                  formatExpiry(uniqueExpiries[0]) +
+                  ".";
+              } else {
+                banner.textContent =
+                  "Your paid lab subscriptions: " +
+                  paidExpiries
+                    .map(
+                      (item) =>
+                        item.name + ": " + formatExpiry(item.expiry),
+                    )
+                    .join(" | ");
+              }
+            } else {
+              banner.textContent =
+                "Your " + getPlanName(data) + " subscription is active.";
+            }
+
+            return;
+          }
+
+          if (hasAnyLabAccess) {
+            banner.classList.add("active");
+            banner.textContent = "Your Learning Labs access is active.";
+            return;
+          }
+
+          if (data.trial_used === true) {
+            banner.classList.add("expired");
+            banner.textContent =
+              "Your 1-day free plan has expired. Upgrade to a paid plan to continue using Learning Labs.";
+          } else {
+            banner.classList.add("warning");
+            banner.textContent =
+              "You do not have an active plan. Activate your 1-day free plan or choose a paid subscription.";
+          }
+        } catch (error) {
+          console.error("Unable to load subscription status:", error);
+        }
+      }
+
+      async function handleLabCardClick(event, card) {
+        const lab = card.dataset.lab;
+
+        if (!lab || !runningLabNames[lab]) {
+          return true;
+        }
+
+        // Prevent navigation immediately; access must be confirmed first.
+        event.preventDefault();
+
+        if (card.dataset.accessCheckPending === "true") {
+          return false;
+        }
+
+        card.dataset.accessCheckPending = "true";
+
+        try {
+          const response = await fetch(
+            `/subscriptions/access/${encodeURIComponent(lab)}`,
+            {
+              method: "GET",
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: { Accept: "application/json" },
+            },
+          );
+
+          const data = await response.json().catch(() => ({}));
+
+          if (
+            response.ok &&
+            data.success === true &&
+            data.has_access === true
+          ) {
+            window.location.assign(card.href);
+            return false;
+          }
+
+          // No access or failed verification: open Individual Lab for this lab.
+          await loadSubscriptionStatus();
+          openSubscriptionPlans(lab);
+        } catch (error) {
+          // Never navigate to a lab unless access was positively confirmed.
+          openSubscriptionPlans(lab);
+        } finally {
+          card.dataset.accessCheckPending = "false";
+        }
+
+        return false;
+      }
+
+      document
+        .getElementById("subscriptionModal")
+        .addEventListener("click", (event) => {
+          if (event.target.id === "subscriptionModal") {
+            closeSubscriptionPlans();
+          }
+        });
+
+      document
+        .getElementById("homeBannerModal")
+        .addEventListener("click", (event) => {
+          if (event.target.id === "homeBannerModal") {
+            closeHomeBanner();
+          }
+        });
+
+      document.addEventListener("DOMContentLoaded", async () => {
+        updateSubscriptionPlans();
+
+        await Promise.all([loadRunningLabs(), loadSubscriptionStatus()]);
+
+        setInterval(loadRunningLabs, 15000);
+        setInterval(loadSubscriptionStatus, 60000);
+        setInterval(updateNavigationCountdowns, 1000);
+
+        const params = new URLSearchParams(window.location.search);
+
+        if (params.get("subscription") === "required") {
+          sessionStorage.setItem("learningLabsBannerShown", "true");
+          closeHomeBanner();
+
+          await loadSubscriptionStatus();
+
+          const requestedLab = params.get("lab");
+
+          if (requestedLab && runningLabNames[requestedLab]) {
+            openSubscriptionPlans(requestedLab);
+          } else {
+            openSubscriptionPlans();
+          }
+
+          window.history.replaceState(
+            {},
+            document.title,
+            window.location.pathname,
+          );
+          return;
+        }
+
+        openHomeBanner();
+      });
+    </script>
+    {% endif %}
+
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        setTimeout(() => {
+          const brand = document.getElementById("homeBrand");
+
+          if (brand) {
+            brand.innerHTML = `
+              <span style="color: #3e2723;">Learning</span>
+              <span style="color: #d98324;">Labs</span>
+            `;
+          }
+        }, 3000);
+      });
+    </script>
+  </body>
+</html>
