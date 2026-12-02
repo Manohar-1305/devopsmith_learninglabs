@@ -361,7 +361,7 @@ function showActiveTerminal() {
 function writeBusyBanner(kind) {
   const text = kind === "creating"
     ? "Creating RHCSA lab......"
-    : "Setting up RHCSA lab.\nPreparing the Rocky Linux environment.\nThis can take a few minutes.";
+    : "Setting up RHCSA lab.\nPreparing the RHCSA Labt.\nThis can take a few minutes.";
 
   HOSTS.forEach(host => {
     createLocalTerminal(host);
