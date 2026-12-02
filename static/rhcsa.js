@@ -142,7 +142,11 @@ function removeSavedTerminalSession(host) {
 }
 
 function getSavedTerminalOutput() {
-  return readStorage(TERMINAL_OUTPUT_STORAGE_KEY, {});
+  const history = readStorage(TERMINAL_OUTPUT_STORAGE_KEY, {});
+
+  return history && typeof history === "object" && !Array.isArray(history)
+    ? history
+    : {};
 }
 
 function saveTerminalOutput(host, output) {
